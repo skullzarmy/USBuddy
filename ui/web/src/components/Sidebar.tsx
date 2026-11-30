@@ -39,6 +39,7 @@ export function Sidebar() {
     const setKvCacheType = useAppStore((s) => s.setKvCacheType);
     const speculativeDecoding = useAppStore((s) => s.speculativeDecoding);
     const setSpeculativeDecoding = useAppStore((s) => s.setSpeculativeDecoding);
+    const prefsChangedSinceLaunch = useAppStore((s) => s.prefsChangedSinceLaunch);
     const model = useAppStore(selectedModel);
 
     // Cap the slider to the model's trained context length when known;
@@ -189,6 +190,9 @@ export function Sidebar() {
                         onCheckedChange={(v) => void setSpeculativeDecoding(v)}
                     />
                 </label>
+                {prefsChangedSinceLaunch && llamaRunning && (
+                    <p className="text-[11px] text-warn">Stop &amp; relaunch model to apply engine changes.</p>
+                )}
             </div>
 
             {/* launch / stop */}

@@ -15,7 +15,7 @@
 //! Plaintext auditability invariant: `license-prefs.toml` and
 //! `runtime-prefs.toml` stay plaintext at `.usbuddy/` so anyone borrowing the
 //! stick can audit what was agreed to and what modes are enabled. The vault
-//! protects sensitive user data (saved chats, `bridge-token`, `hf-token`).
+//! protects runtime-owned sensitive state (saved chats and `bridge-token`).
 
 use std::{fmt, fs, path::Path};
 

@@ -24,6 +24,7 @@ base64 = "0.22.1"
 chacha20poly1305 = "0.10.1"
 clap = { version = "4.6.1", features = ["derive"] }
 flate2 = "1.0.34"
+futures-util = "0.3.32"
 getrandom = "0.3.1"
 lopdf = { version = "0.35.0", default-features = false, features = ["nom_parser"] }
 reqwest = { version = "0.12.20", features = ["blocking", "stream", "json"] }

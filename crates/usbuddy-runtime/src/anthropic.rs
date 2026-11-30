@@ -263,23 +263,79 @@ pub fn openai_to_anthropic_response(openai: &Value, model_id: &str) -> Value {
     })
 }
 
-/// Converts a single OpenAI SSE `data: {...}` payload into Anthropic SSE frames.
-pub fn openai_sse_chunk_to_anthropic_events(
-    chunk_json: &Value,
-    model_id: &str,
-    started: &mut bool,
-    output_tokens: &mut u64,
-) -> String {
-    let mut out = String::new();
-    if !*started {
-        *started = true;
+/// Stateful incremental translator from OpenAI `/v1/chat/completions` SSE
+/// byte chunks into Anthropic `/v1/messages` SSE frames.
+///
+/// Handles arbitrary TCP chunk boundaries, text deltas, and streaming
+/// `tool_calls` (`content_block_start` tool_use + `input_json_delta`).
+pub struct AnthropicSseTranslator {
+    model_id: String,
+    line_buf: String,
+    started: bool,
+    text_block_open: bool,
+    next_block_index: usize,
+    /// Maps OpenAI `tool_calls[].index` -> Anthropic `content_block` index.
+    tool_blocks: std::collections::HashMap<usize, usize>,
+    has_tool_use: bool,
+    output_tokens: u64,
+    finished: bool,
+}
+
+impl AnthropicSseTranslator {
+    pub fn new(model_id: impl Into<String>) -> Self {
+        Self {
+            model_id: model_id.into(),
+            line_buf: String::new(),
+            started: false,
+            text_block_open: false,
+            next_block_index: 0,
+            tool_blocks: std::collections::HashMap::new(),
+            has_tool_use: false,
+            output_tokens: 0,
+            finished: false,
+        }
+    }
+
+    /// Feeds raw bytes from `llama-server`'s SSE stream and returns any
+    /// complete Anthropic SSE frames ready to flush immediately to the client.
+    pub fn push_bytes(&mut self, bytes: &[u8]) -> String {
+        if self.finished {
+            return String::new();
+        }
+        self.line_buf.push_str(&String::from_utf8_lossy(bytes));
+        let mut out = String::new();
+        while let Some(pos) = self.line_buf.find('\n') {
+            let line = self.line_buf[..pos].trim().to_string();
+            self.line_buf.drain(..=pos);
+            self.process_line(&line, &mut out);
+        }
+        out
+    }
+
+    /// Flushes any trailing line and emits closing Anthropic SSE events if not
+    /// already finalized.
+    pub fn finish(&mut self) -> String {
+        let mut out = String::new();
+        if !self.line_buf.trim().is_empty() {
+            let trailing = std::mem::take(&mut self.line_buf);
+            self.process_line(trailing.trim(), &mut out);
+        }
+        self.emit_finish(&mut out);
+        out
+    }
+
+    fn ensure_started(&mut self, msg_id: &str, out: &mut String) {
+        if self.started {
+            return;
+        }
+        self.started = true;
         let msg_start = json!({
             "type": "message_start",
             "message": {
-                "id": chunk_json.get("id").and_then(Value::as_str).unwrap_or("msg_usbuddy"),
+                "id": msg_id,
                 "type": "message",
                 "role": "assistant",
-                "model": model_id,
+                "model": self.model_id,
                 "content": [],
                 "stop_reason": Value::Null,
                 "stop_sequence": Value::Null,
@@ -287,51 +343,147 @@ pub fn openai_sse_chunk_to_anthropic_events(
             }
         });
         out.push_str(&format!("event: message_start\ndata: {msg_start}\n\n"));
-        let block_start = json!({
-            "type": "content_block_start",
-            "index": 0,
-            "content_block": { "type": "text", "text": "" }
+    }
+
+    fn process_line(&mut self, line: &str, out: &mut String) {
+        if self.finished {
+            return;
+        }
+        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
+            return;
+        };
+        if data == "[DONE]" {
+            self.emit_finish(out);
+            return;
+        }
+        let Ok(chunk) = serde_json::from_str::<Value>(data) else {
+            return;
+        };
+        let msg_id = chunk
+            .get("id")
+            .and_then(Value::as_str)
+            .unwrap_or("msg_usbuddy");
+        self.ensure_started(msg_id, out);
+
+        let Some(choice) = chunk
+            .get("choices")
+            .and_then(Value::as_array)
+            .and_then(|c| c.first())
+        else {
+            return;
+        };
+        let Some(delta) = choice.get("delta") else {
+            return;
+        };
+
+        if let Some(text) = delta.get("content").and_then(Value::as_str)
+            && !text.is_empty()
+        {
+            if !self.text_block_open {
+                let idx = self.next_block_index;
+                self.next_block_index += 1;
+                self.text_block_open = true;
+                let block_start = json!({
+                    "type": "content_block_start",
+                    "index": idx,
+                    "content_block": { "type": "text", "text": "" }
+                });
+                out.push_str(&format!(
+                    "event: content_block_start\ndata: {block_start}\n\n"
+                ));
+            }
+            self.output_tokens += 1;
+            let ev = json!({
+                "type": "content_block_delta",
+                "index": 0,
+                "delta": { "type": "text_delta", "text": text }
+            });
+            out.push_str(&format!("event: content_block_delta\ndata: {ev}\n\n"));
+        }
+
+        if let Some(tool_calls) = delta.get("tool_calls").and_then(Value::as_array) {
+            // Close the text block before opening tool_use blocks.
+            if self.text_block_open {
+                self.text_block_open = false;
+                let stop = json!({ "type": "content_block_stop", "index": 0 });
+                out.push_str(&format!("event: content_block_stop\ndata: {stop}\n\n"));
+            }
+            for tc in tool_calls {
+                let oai_idx = tc.get("index").and_then(Value::as_u64).unwrap_or(0) as usize;
+                let block_idx = if let Some(&existing) = self.tool_blocks.get(&oai_idx) {
+                    existing
+                } else {
+                    let idx = self.next_block_index;
+                    self.next_block_index += 1;
+                    self.tool_blocks.insert(oai_idx, idx);
+                    self.has_tool_use = true;
+                    let id = tc.get("id").and_then(Value::as_str).unwrap_or("toolu_1");
+                    let name = tc
+                        .get("function")
+                        .and_then(|f| f.get("name"))
+                        .and_then(Value::as_str)
+                        .unwrap_or("");
+                    let block_start = json!({
+                        "type": "content_block_start",
+                        "index": idx,
+                        "content_block": { "type": "tool_use", "id": id, "name": name, "input": {} }
+                    });
+                    out.push_str(&format!(
+                        "event: content_block_start\ndata: {block_start}\n\n"
+                    ));
+                    idx
+                };
+                if let Some(partial_json) = tc
+                    .get("function")
+                    .and_then(|f| f.get("arguments"))
+                    .and_then(Value::as_str)
+                    && !partial_json.is_empty()
+                {
+                    self.output_tokens += 1;
+                    let ev = json!({
+                        "type": "content_block_delta",
+                        "index": block_idx,
+                        "delta": { "type": "input_json_delta", "partial_json": partial_json }
+                    });
+                    out.push_str(&format!("event: content_block_delta\ndata: {ev}\n\n"));
+                }
+            }
+        }
+    }
+
+    fn emit_finish(&mut self, out: &mut String) {
+        if self.finished || !self.started {
+            self.finished = true;
+            return;
+        }
+        self.finished = true;
+        if self.text_block_open {
+            self.text_block_open = false;
+            let stop = json!({ "type": "content_block_stop", "index": 0 });
+            out.push_str(&format!("event: content_block_stop\ndata: {stop}\n\n"));
+        }
+        let mut tool_indices: Vec<usize> = self.tool_blocks.values().copied().collect();
+        tool_indices.sort_unstable();
+        for idx in tool_indices {
+            let stop = json!({ "type": "content_block_stop", "index": idx });
+            out.push_str(&format!("event: content_block_stop\ndata: {stop}\n\n"));
+        }
+        let stop_reason = if self.has_tool_use {
+            "tool_use"
+        } else {
+            "end_turn"
+        };
+        let msg_delta = json!({
+            "type": "message_delta",
+            "delta": { "stop_reason": stop_reason, "stop_sequence": Value::Null },
+            "usage": { "output_tokens": self.output_tokens }
         });
+        let msg_stop = json!({ "type": "message_stop" });
         out.push_str(&format!(
-            "event: content_block_start\ndata: {block_start}\n\n"
+            "event: message_delta\ndata: {msg_delta}\n\n\
+             event: message_stop\ndata: {msg_stop}\n\n"
         ));
     }
-
-    if let Some(choice) = chunk_json
-        .get("choices")
-        .and_then(Value::as_array)
-        .and_then(|c| c.first())
-        && let Some(text) = choice
-            .get("delta")
-            .and_then(|d| d.get("content"))
-            .and_then(Value::as_str)
-        && !text.is_empty()
-    {
-        *output_tokens += 1;
-        let delta = json!({
-            "type": "content_block_delta",
-            "index": 0,
-            "delta": { "type": "text_delta", "text": text }
-        });
-        out.push_str(&format!("event: content_block_delta\ndata: {delta}\n\n"));
-    }
-    out
-}
-
-/// Emits the closing Anthropic SSE events when the OpenAI stream terminates.
-pub fn anthropic_sse_finish(output_tokens: u64) -> String {
-    let block_stop = json!({ "type": "content_block_stop", "index": 0 });
-    let msg_delta = json!({
-        "type": "message_delta",
-        "delta": { "stop_reason": "end_turn", "stop_sequence": Value::Null },
-        "usage": { "output_tokens": output_tokens }
-    });
-    let msg_stop = json!({ "type": "message_stop" });
-    format!(
-        "event: content_block_stop\ndata: {block_stop}\n\n\
-         event: message_delta\ndata: {msg_delta}\n\n\
-         event: message_stop\ndata: {msg_stop}\n\n"
-    )
 }
 
 #[cfg(test)]
@@ -370,18 +522,20 @@ mod tests {
     }
 
     #[test]
-    fn translates_sse_chunks() {
-        let mut started = false;
-        let mut tokens = 0;
-        let chunk = json!({
-            "id": "chatcmpl-2",
-            "choices": [{ "delta": { "content": "ok" } }]
-        });
-        let events = openai_sse_chunk_to_anthropic_events(&chunk, "m", &mut started, &mut tokens);
-        assert!(started);
-        assert_eq!(tokens, 1);
-        assert!(events.contains("event: message_start"));
-        assert!(events.contains("event: content_block_delta"));
-        assert!(anthropic_sse_finish(tokens).contains("event: message_stop"));
+    fn streams_text_and_tool_calls_incrementally_across_chunk_splits() {
+        let mut tr = AnthropicSseTranslator::new("qwen2.5-coder-7b");
+        let part1 = b"data: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"con";
+        let part2 = b"tent\":\"Hi\"}}]}\n\ndata: {\"id\":\"c1\",\"choices\":[{\"delta\":{\"tool_calls\":[{\"index\":0,\"id\":\"call_1\",\"function\":{\"name\":\"read_file\",\"arguments\":\"{\\\"p\\\":\\\"a\\\"}\"}}]}}]}\n\ndata: [DONE]\n\n";
+
+        let out1 = tr.push_bytes(part1);
+        assert!(out1.is_empty(), "incomplete line must buffer cleanly");
+
+        let out2 = tr.push_bytes(part2);
+        assert!(out2.contains("event: message_start"));
+        assert!(out2.contains("\"type\":\"text_delta\""));
+        assert!(out2.contains("\"type\":\"tool_use\""));
+        assert!(out2.contains("\"type\":\"input_json_delta\""));
+        assert!(out2.contains("\"stop_reason\":\"tool_use\""));
+        assert!(out2.contains("event: message_stop"));
     }
 }

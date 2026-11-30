@@ -13,6 +13,7 @@
 
 use std::{
     io::{self, BufRead, Write},
+    net::TcpListener,
     path::PathBuf,
     sync::Arc,
 };
@@ -21,14 +22,27 @@ use serde_json::{Value, json};
 use usbuddy_core::compiled_version;
 
 use crate::{
-    DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_PORT, LLAMA_SERVER_PORT, RuntimeState, bridge_model_ids,
-    ensure_bridge_model, kill_llama_server, load_state,
+    DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_PORT, RuntimeState, bridge_model_ids, chats,
+    ensure_bridge_model, kill_llama_server, load_state_with_llama_port,
 };
 
 const MCP_PROTOCOL_VERSION: &str = "2024-11-05";
 
+/// Picks a free ephemeral loopback port so `usbuddy-runtime mcp` never collides
+/// with an already-running `usbuddy-runtime serve` instance on port 8766.
+fn pick_free_loopback_port() -> anyhow::Result<u16> {
+    let listener = TcpListener::bind(("127.0.0.1", 0))?;
+    Ok(listener.local_addr()?.port())
+}
+
 pub fn run_mcp(drive: PathBuf, preferred_model: Option<String>) -> anyhow::Result<()> {
-    let state = Arc::new(load_state(drive, DEFAULT_IDLE_TIMEOUT_SECS, DEFAULT_PORT)?);
+    let llama_port = pick_free_loopback_port()?;
+    let state = Arc::new(load_state_with_llama_port(
+        drive,
+        DEFAULT_IDLE_TIMEOUT_SECS,
+        DEFAULT_PORT,
+        llama_port,
+    )?);
     let rt = tokio::runtime::Builder::new_current_thread()
         .enable_all()
         .build()?;
@@ -267,14 +281,16 @@ async fn handle_tool_call(
         .or_else(|| bridge_model_ids(state).into_iter().next())
         .ok_or_else(|| "no models installed on this USBuddy drive".to_string())?;
 
-    let _served = ensure_bridge_model(state, Some(&target_model), 8_192)
+    let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
+    let _served = ensure_bridge_model(state, Some(&target_model), prefs.bridge_ctx_tokens)
         .await
         .map_err(|e| e.message)?;
 
     let client = reqwest::Client::new();
     let resp = client
         .post(format!(
-            "http://127.0.0.1:{LLAMA_SERVER_PORT}/v1/chat/completions"
+            "http://127.0.0.1:{}/v1/chat/completions",
+            state.llama_port
         ))
         .json(&json!({
             "model": target_model,

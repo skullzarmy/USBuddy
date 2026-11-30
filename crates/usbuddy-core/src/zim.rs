@@ -15,7 +15,8 @@ use serde::Serialize;
 use crate::error::{Result, UsbBuddyError};
 
 const ZIM_MAGIC: u32 = 0x044D_495A; // "ZIM\x04" little-endian
-const MAX_SCAN_ENTRIES: u32 = 50_000;
+const SMALL_ZIM_FULL_SCAN_LIMIT: u32 = 2_000;
+const BSEARCH_WINDOW_RADIUS: u32 = 24;
 const MAX_CLUSTER_DECOMPRESSED: usize = 4 * 1024 * 1024;
 
 #[derive(Debug, Clone, Serialize)]
@@ -163,10 +164,41 @@ fn search_single_pack(
     let header = read_header(&mut file)?;
     let mimes = read_mime_list(&mut file, header.mime_list_pos)?;
 
-    let scan_count = header.article_count.min(MAX_SCAN_ENTRIES);
+    // Candidate indices in `title_ptr_pos`. For small ZIMs scan all entries;
+    // for large ZIMs (e.g. full Wikipedia with millions of entries) binary
+    // search the lexicographically sorted title index in O(log N) seeks per
+    // query term and inspect a small window around each insertion point.
+    let mut candidate_indices: Vec<u32> = Vec::new();
+    if header.article_count <= SMALL_ZIM_FULL_SCAN_LIMIT {
+        candidate_indices.extend(0..header.article_count);
+    } else {
+        let mut seen = std::collections::HashSet::new();
+        for term in terms {
+            // Try both capitalized (Wikipedia convention) and lowercase prefixes.
+            let mut prefixes = vec![term.clone()];
+            if let Some(first) = term.chars().next() {
+                let cap: String =
+                    first.to_uppercase().collect::<String>() + &term[first.len_utf8()..];
+                if cap != *term {
+                    prefixes.push(cap);
+                }
+            }
+            for prefix in prefixes {
+                let pos = lower_bound_title(&mut file, &header, &prefix)?;
+                let start = pos.saturating_sub(BSEARCH_WINDOW_RADIUS);
+                let end = (pos + BSEARCH_WINDOW_RADIUS).min(header.article_count);
+                for idx in start..end {
+                    if seen.insert(idx) {
+                        candidate_indices.push(idx);
+                    }
+                }
+            }
+        }
+    }
+
     let mut scored: Vec<(usize, ContentEntry)> = Vec::new();
 
-    for idx in 0..scan_count {
+    for idx in candidate_indices {
         // ZIM titlePtrPos stores u32 indices into urlPtrPos per spec.
         let url_idx = read_u32_at(&mut file, header.title_ptr_pos + u64::from(idx) * 4)?;
         if url_idx >= header.article_count {
@@ -230,6 +262,47 @@ fn search_single_pack(
         }
     }
     Ok(hits)
+}
+
+/// Binary searches the ZIM title pointer table for the first entry whose title
+/// (or URL fallback) is `>= prefix`.
+fn lower_bound_title(file: &mut File, header: &ZimHeader, prefix: &str) -> Result<u32> {
+    let mut lo = 0u32;
+    let mut hi = header.article_count;
+    while lo < hi {
+        let mid = lo + (hi - lo) / 2;
+        let url_idx = read_u32_at(file, header.title_ptr_pos + u64::from(mid) * 4)?;
+        let title = if url_idx < header.article_count {
+            let dir_off = read_u64_at(file, header.url_ptr_pos + u64::from(url_idx) * 8)?;
+            read_entry_title_only(file, dir_off).unwrap_or_default()
+        } else {
+            String::new()
+        };
+        if title.as_str() < prefix {
+            lo = mid + 1;
+        } else {
+            hi = mid;
+        }
+    }
+    Ok(lo)
+}
+
+fn read_entry_title_only(file: &mut File, offset: u64) -> Result<String> {
+    file.seek(SeekFrom::Start(offset))?;
+    let mut head = [0u8; 4];
+    file.read_exact(&mut head)?;
+    let mime_index = u16::from_le_bytes(head[0..2].try_into().unwrap());
+    if mime_index == 0xffff {
+        // Redirect entry: 12-byte header before url\0 title\0
+        file.seek(SeekFrom::Start(offset + 12))?;
+    } else if mime_index >= 0xfffd {
+        return Ok(String::new());
+    } else {
+        file.seek(SeekFrom::Start(offset + 16))?;
+    }
+    let url = read_cstr(file)?;
+    let title = read_cstr(file)?;
+    Ok(if title.is_empty() { url } else { title })
 }
 
 fn read_header(file: &mut File) -> Result<ZimHeader> {
@@ -414,32 +487,108 @@ fn read_blob(
     Ok(cluster_bytes[blob_start..blob_end].to_vec())
 }
 
+/// Strips HTML tags, drops `<script>` and `<style>` bodies completely, and
+/// decodes common HTML entities so raw JS/CSS never leaks into prompts.
 fn strip_html(html: &str) -> String {
     let mut out = String::with_capacity(html.len().min(4096));
-    let mut in_tag = false;
+    let mut chars = html.chars().peekable();
+    let mut skip_tag: Option<&'static str> = None;
     let mut prev_space = false;
-    for ch in html.chars() {
-        match ch {
-            '<' => in_tag = true,
-            '>' => {
-                in_tag = false;
-                if !prev_space {
-                    out.push(' ');
-                    prev_space = true;
+
+    while let Some(ch) = chars.next() {
+        if ch == '<' {
+            let mut tag_buf = String::new();
+            for tc in chars.by_ref() {
+                if tc == '>' {
+                    break;
+                }
+                if tag_buf.len() < 64 {
+                    tag_buf.push(tc);
                 }
             }
-            _ if !in_tag => {
-                if ch.is_whitespace() {
-                    if !prev_space {
-                        out.push(' ');
-                        prev_space = true;
-                    }
+            let tag_lower = tag_buf.trim().to_ascii_lowercase();
+            let tag_name = tag_lower
+                .split(|c: char| c.is_whitespace() || c == '/')
+                .find(|s| !s.is_empty())
+                .unwrap_or("");
+            let is_closing = tag_lower.starts_with('/');
+
+            if let Some(active) = skip_tag {
+                if is_closing && tag_name == active {
+                    skip_tag = None;
+                }
+            } else if !is_closing && (tag_name == "script" || tag_name == "style") {
+                skip_tag = Some(if tag_name == "script" {
+                    "script"
                 } else {
-                    out.push(ch);
-                    prev_space = false;
+                    "style"
+                });
+            } else if !prev_space && !out.is_empty() {
+                out.push(' ');
+                prev_space = true;
+            }
+            continue;
+        }
+
+        if skip_tag.is_some() {
+            continue;
+        }
+
+        if ch == '&' {
+            let mut entity = String::new();
+            let mut terminated = false;
+            while let Some(&ec) = chars.peek() {
+                if ec == ';' {
+                    chars.next();
+                    terminated = true;
+                    break;
+                }
+                if !ec.is_alphanumeric() && ec != '#' || entity.len() >= 10 {
+                    break;
+                }
+                entity.push(ec);
+                chars.next();
+            }
+            if terminated {
+                let decoded = match entity.as_str() {
+                    "amp" => Some('&'),
+                    "lt" => Some('<'),
+                    "gt" => Some('>'),
+                    "quot" => Some('"'),
+                    "apos" | "#39" => Some('\''),
+                    "nbsp" => Some(' '),
+                    _ => None,
+                };
+                if let Some(d) = decoded {
+                    if d == ' ' {
+                        if !prev_space {
+                            out.push(' ');
+                            prev_space = true;
+                        }
+                    } else {
+                        out.push(d);
+                        prev_space = false;
+                    }
+                    continue;
                 }
             }
-            _ => {}
+            out.push('&');
+            out.push_str(&entity);
+            if terminated {
+                out.push(';');
+            }
+            prev_space = false;
+            continue;
+        }
+
+        if ch.is_whitespace() {
+            if !prev_space {
+                out.push(' ');
+                prev_space = true;
+            }
+        } else {
+            out.push(ch);
+            prev_space = false;
         }
     }
     out.trim().to_string()
@@ -518,5 +667,15 @@ mod tests {
         assert_eq!(hits.len(), 1);
         assert_eq!(hits[0].title, "Water Purification");
         assert!(hits[0].excerpt.contains("Boiling water for 1 minute"));
+    }
+
+    #[test]
+    fn strips_script_style_and_decodes_entities() {
+        let cleaned = strip_html(
+            "<html><head><style>body { color: red; }</style></head><body><script>alert(1)</script><p>Safe &amp; clean &lt;water&gt;&nbsp;&#39;ok&#39;</p></body></html>",
+        );
+        assert!(!cleaned.contains("color: red"));
+        assert!(!cleaned.contains("alert(1)"));
+        assert_eq!(cleaned, "Safe & clean <water> 'ok'");
     }
 }

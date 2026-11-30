@@ -14,7 +14,7 @@ use anyhow::Context;
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path as AxumPath, Request, State},
+    extract::{DefaultBodyLimit, Path as AxumPath, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
@@ -22,6 +22,7 @@ use axum::{
 };
 use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use clap::{Parser, Subcommand};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
@@ -74,7 +75,8 @@ mod mcp;
 mod tray;
 
 const BRIDGE_TOKEN_AAD: &[u8] = b"usbuddy:secret:bridge-token";
-const HF_TOKEN_AAD: &[u8] = b"usbuddy:secret:hf-token";
+/// Max JSON body size for `/api/session/files` (8 MiB raw file ≈ 10.7 MiB base64 + JSON envelope).
+const SESSION_FILE_BODY_LIMIT_BYTES: usize = 12 * 1024 * 1024;
 
 /// Port used internally by llama-server; separate from the runtime's own port.
 const LLAMA_SERVER_PORT: u16 = 8766;
@@ -183,6 +185,9 @@ struct RuntimeState {
     /// Port this runtime is listening on. Needed by the Origin allowlist and
     /// by the bridge panel, which shows the user the base URL to paste.
     port: u16,
+    /// Loopback port used by the child `llama-server` process (8766 for `serve`,
+    /// or an ephemeral free port for `mcp` so the two never collide).
+    llama_port: u16,
     /// In-RAM cache of the bridge bearer token so authenticating a request
     /// doesn't hit the USB drive on every call. `None` until first read.
     bridge_token: Arc<Mutex<Option<String>>>,
@@ -203,6 +208,8 @@ struct LaunchParams {
     model_path: PathBuf,
     model_bytes: u64,
     context_tokens: u32,
+    kv_cache_type: KvCacheType,
+    speculative_decoding: bool,
 }
 
 fn now_epoch_secs() -> u64 {
@@ -367,7 +374,8 @@ async fn serve_http(
             "/api/session/files",
             get(api_list_session_files)
                 .post(api_add_session_file)
-                .delete(api_clear_session_files),
+                .delete(api_clear_session_files)
+                .layer(DefaultBodyLimit::max(SESSION_FILE_BODY_LIMIT_BYTES)),
         )
         .route("/api/session/files/{id}", delete(api_delete_session_file))
         .route("/api/knowledge", get(api_list_knowledge))
@@ -402,6 +410,15 @@ async fn serve_http(
 // ---------------------------------------------------------------------------
 
 fn load_state(drive: PathBuf, idle_timeout_secs: u64, port: u16) -> anyhow::Result<RuntimeState> {
+    load_state_with_llama_port(drive, idle_timeout_secs, port, LLAMA_SERVER_PORT)
+}
+
+fn load_state_with_llama_port(
+    drive: PathBuf,
+    idle_timeout_secs: u64,
+    port: u16,
+    llama_port: u16,
+) -> anyhow::Result<RuntimeState> {
     let layout = DriveLayout::new(drive);
     let catalog = if layout.catalog_path().exists() {
         Some(load_catalog(&layout.catalog_path())?)
@@ -419,6 +436,7 @@ fn load_state(drive: PathBuf, idle_timeout_secs: u64, port: u16) -> anyhow::Resu
         last_launch: Arc::new(Mutex::new(None)),
         launch_lock: Arc::new(tokio::sync::Mutex::new(())),
         port,
+        llama_port,
         bridge_token: Arc::new(Mutex::new(None)),
         vault_key: Arc::new(Mutex::new(None)),
         drive_speed,
@@ -570,7 +588,7 @@ fn status_payload(state: &RuntimeState, message: &str) -> RuntimeStatus {
             .collect(),
         catalog_arch_meta,
         llama_running,
-        llama_port: LLAMA_SERVER_PORT,
+        llama_port: state.llama_port,
         idle_timeout_secs: state.idle_timeout_secs,
         last_activity_epoch_secs: state.last_activity.load(Ordering::Relaxed),
         drive_speed: state.drive_speed.clone(),
@@ -697,11 +715,14 @@ async fn api_launch(
             .or_else(|| std::fs::metadata(&model_path).ok().map(|m| m.len()))
             .unwrap_or(0)
     });
+    let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
     let params = LaunchParams {
         model_id: req.model_id.clone(),
         model_path,
         model_bytes,
         context_tokens: req.context_tokens.unwrap_or(4_096),
+        kv_cache_type: prefs.kv_cache_type,
+        speculative_decoding: prefs.speculative_decoding,
     };
 
     let _launching = state.launch_lock.lock().await;
@@ -717,7 +738,7 @@ async fn api_launch(
     Ok(Json(LaunchResponse {
         launched: true,
         model_id: req.model_id,
-        llama_port: LLAMA_SERVER_PORT,
+        llama_port: state.llama_port,
         ram_band: band_label.into(),
     }))
 }
@@ -738,6 +759,25 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
             .find(|m| m.id == params.model_id || m.aliases.iter().any(|a| a == &params.model_id))
     });
 
+    // Verify catalog model SHA256 integrity on every launch (catalog is the
+    // trust root — run on a blocking thread so Tokio workers stay responsive).
+    if let Some(entry) = catalog_entry {
+        let model_path = params.model_path.clone();
+        let expected_sha = entry.sha256.clone();
+        let display_name = entry.display_name.clone();
+        let valid =
+            tokio::task::spawn_blocking(move || verify_file_hash(&model_path, &expected_sha))
+                .await
+                .map_err(|e| AppError::internal(format!("hash verification task failed: {e}")))?
+                .map_err(|e| AppError::bad_request(format!("model integrity check failed: {e}")))?;
+        if !valid {
+            return Err(AppError::bad_request(format!(
+                "model '{}' failed SHA256 verification against catalog.json — refusing to load",
+                display_name
+            )));
+        }
+    }
+
     // Verify optional mmproj vision sidecar integrity on launch if present.
     let mut mmproj_path: Option<PathBuf> = None;
     let mut mmproj_bytes: u64 = 0;
@@ -746,9 +786,17 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
     {
         let candidate = state.layout.models_dir().join(&mm.file_name);
         if candidate.exists() {
-            let valid = verify_file_hash(&candidate, &mm.sha256).map_err(|e| {
-                AppError::bad_request(format!("vision projector integrity check failed: {e}"))
-            })?;
+            let mm_check_path = candidate.clone();
+            let mm_sha = mm.sha256.clone();
+            let valid =
+                tokio::task::spawn_blocking(move || verify_file_hash(&mm_check_path, &mm_sha))
+                    .await
+                    .map_err(|e| AppError::internal(format!("mmproj hash task failed: {e}")))?
+                    .map_err(|e| {
+                        AppError::bad_request(format!(
+                            "vision projector integrity check failed: {e}"
+                        ))
+                    })?;
             if !valid {
                 return Err(AppError::bad_request(format!(
                     "vision projector '{}' failed SHA256 verification",
@@ -821,7 +869,7 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
     cmd.arg("--model")
         .arg(&params.model_path)
         .arg("--port")
-        .arg(LLAMA_SERVER_PORT.to_string())
+        .arg(state.llama_port.to_string())
         .arg("--ctx-size")
         .arg(params.context_tokens.to_string())
         .arg("--host")
@@ -874,7 +922,7 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
     // 5–30s later. Any chat request in that window gets HTTP 503 with
     // {"error":{"message":"Loading model"}}, which the UI renders verbatim.
     // We hold the request open until the engine is actually serving.
-    if let Err(reason) = wait_for_llama_ready(&state.llama_process).await {
+    if let Err(reason) = wait_for_llama_ready(&state.llama_process, state.llama_port).await {
         kill_llama_server(&state.llama_process);
         return Err(AppError::bad_gateway(format!(
             "llama-server failed to become ready: {reason}"
@@ -943,8 +991,11 @@ fn llama_alive(state: &RuntimeState) -> Result<bool, AppError> {
 ///
 /// A connect-refused before the port binds is also treated as "still
 /// starting." Any exit by the child process is fatal — we report it.
-async fn wait_for_llama_ready(process: &Mutex<Option<Child>>) -> Result<(), String> {
-    let health_url = format!("http://127.0.0.1:{LLAMA_SERVER_PORT}/health");
+async fn wait_for_llama_ready(
+    process: &Mutex<Option<Child>>,
+    llama_port: u16,
+) -> Result<(), String> {
+    let health_url = format!("http://127.0.0.1:{llama_port}/health");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
@@ -1088,30 +1139,59 @@ async fn api_chat_proxy(
         {
             context_blocks.push(block);
         }
-        if use_knowledge
-            && let Some(block) =
-                format_knowledge_block(&state.layout.knowledge_dir(), &query_text, 3, 1_500)
-        {
-            context_blocks.push(block);
+        if use_knowledge {
+            let knowledge_dir = state.layout.knowledge_dir();
+            let q = query_text.clone();
+            if let Ok(Some(block)) = tokio::task::spawn_blocking(move || {
+                format_knowledge_block(&knowledge_dir, &q, 3, 1_500)
+            })
+            .await
+            {
+                context_blocks.push(block);
+            }
         }
         if !context_blocks.is_empty()
             && let Some(msgs) = json_body.get_mut("messages").and_then(|m| m.as_array_mut())
         {
             let combined = context_blocks.join("\n");
-            msgs.insert(
-                0,
-                serde_json::json!({
-                    "role": "system",
-                    "content": combined,
-                }),
-            );
+            // Merge into an existing leading system message rather than
+            // inserting a second consecutive system turn (which strict Jinja
+            // templates like Llama 3 / Gemma reject).
+            let merged_into_existing = msgs.first_mut().is_some_and(|first| {
+                if first.get("role").and_then(|r| r.as_str()) == Some("system")
+                    && let Some(existing) = first.get("content").and_then(|c| c.as_str())
+                {
+                    let updated = format!("{existing}\n\n{combined}");
+                    first["content"] = serde_json::Value::String(updated);
+                    true
+                } else {
+                    false
+                }
+            });
+            if !merged_into_existing {
+                msgs.insert(
+                    0,
+                    serde_json::json!({
+                        "role": "system",
+                        "content": combined,
+                    }),
+                );
+            }
             if let Ok(encoded) = serde_json::to_vec(&json_body) {
                 body_bytes = axum::body::Bytes::from(encoded);
             }
         }
     }
 
-    proxy_to_llama(method, &path, &query, &headers, body_bytes).await
+    proxy_to_llama(
+        state.llama_port,
+        method,
+        &path,
+        &query,
+        &headers,
+        body_bytes,
+    )
+    .await
 }
 
 fn extract_last_user_text(body: &serde_json::Value) -> Option<String> {
@@ -1144,6 +1224,7 @@ fn extract_last_user_text(body: &serde_json::Value) -> Option<String> {
 /// `path` is the upstream path (`/v1/chat/completions`), `query` the raw
 /// query string including its leading `?`, or empty.
 async fn proxy_to_llama(
+    llama_port: u16,
     method: Method,
     path: &str,
     query: &str,
@@ -1151,7 +1232,7 @@ async fn proxy_to_llama(
     body_bytes: axum::body::Bytes,
 ) -> Result<Response, AppError> {
     let client = reqwest::Client::new();
-    let upstream = format!("http://127.0.0.1:{LLAMA_SERVER_PORT}{path}{query}");
+    let upstream = format!("http://127.0.0.1:{llama_port}{path}{query}");
 
     let mut upstream_req = client.request(method, &upstream).body(body_bytes);
     for (name, value) in headers {
@@ -1315,22 +1396,25 @@ async fn api_vault_enable(
             "vault is already enabled on this drive; unlock it instead",
         ));
     }
-    let key = init_vault(&vault_path, &req.passphrase)
-        .map_err(|e| AppError::bad_request(e.to_string()))?;
+    let chats_dir = state.layout.chats_dir();
+    let bridge_token_path = state.layout.bridge_token_path();
+    let passphrase = req.passphrase;
 
-    // Migrate existing plaintext chats and sensitive tokens atomically.
-    let migrated_chats = chats::migrate_plaintext_to_vault(&state.layout.chats_dir(), &key)
-        .map_err(|e| AppError::internal(format!("migrating chats to vault: {e}")))?;
-
-    for (path, aad) in [
-        (state.layout.bridge_token_path(), BRIDGE_TOKEN_AAD),
-        (state.layout.hf_token_path(), HF_TOKEN_AAD),
-    ] {
-        if let Ok(Some(plain)) = read_secret_file(&path, aad, None) {
-            write_secret_file(&path, &plain, aad, Some(&key))
-                .map_err(|e| AppError::internal(format!("sealing secret: {e}")))?;
+    // Argon2id (64 MiB) + atomic chat migration run on a blocking thread so
+    // Tokio workers stay responsive.
+    let (key, migrated_chats) = tokio::task::spawn_blocking(move || {
+        let key = init_vault(&vault_path, &passphrase)
+            .map_err(|e| AppError::bad_request(e.to_string()))?;
+        let migrated_chats = chats::migrate_plaintext_to_vault(&chats_dir, &key)
+            .map_err(|e| AppError::internal(format!("migrating chats to vault: {e}")))?;
+        if let Ok(Some(plain)) = read_secret_file(&bridge_token_path, BRIDGE_TOKEN_AAD, None) {
+            write_secret_file(&bridge_token_path, &plain, BRIDGE_TOKEN_AAD, Some(&key))
+                .map_err(|e| AppError::internal(format!("sealing bridge token: {e}")))?;
         }
-    }
+        Ok::<_, AppError>((key, migrated_chats))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("vault init task failed: {e}")))??;
 
     *state
         .vault_key
@@ -1352,11 +1436,15 @@ async fn api_vault_unlock(
     if !vault_path.exists() {
         return Err(AppError::bad_request("vault is not enabled on this drive"));
     }
-    let key = unlock_vault(&vault_path, &req.passphrase).map_err(|_| AppError {
-        status: StatusCode::UNAUTHORIZED,
-        message: "incorrect vault passphrase".into(),
-        openai_type: None,
-    })?;
+    let passphrase = req.passphrase;
+    let key = tokio::task::spawn_blocking(move || unlock_vault(&vault_path, &passphrase))
+        .await
+        .map_err(|e| AppError::internal(format!("vault unlock task failed: {e}")))?
+        .map_err(|_| AppError {
+            status: StatusCode::UNAUTHORIZED,
+            message: "incorrect vault passphrase".into(),
+            openai_type: None,
+        })?;
     *state
         .vault_key
         .lock()
@@ -1400,23 +1488,26 @@ async fn api_add_session_file(
     State(state): State<Arc<RuntimeState>>,
     Json(req): Json<SessionFileUpload>,
 ) -> Result<Json<SessionDocSummary>, AppError> {
-    let raw = if let Some(b64) = req.content_base64 {
-        B64.decode(b64.trim())
-            .map_err(|e| AppError::bad_request(format!("invalid base64 payload: {e}")))?
-    } else if let Some(text) = req.content_text {
-        text.into_bytes()
-    } else {
-        return Err(AppError::bad_request(
-            "expected 'content_text' or 'content_base64'",
-        ));
-    };
-    let mut docs = state
-        .session_docs
-        .lock()
-        .map_err(|_| AppError::internal("session docs mutex poisoned"))?;
-    let summary = docs
-        .add_file(&req.name, &raw)
-        .map_err(|e| AppError::bad_request(e.to_string()))?;
+    let docs_slot = state.session_docs.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        let raw = if let Some(b64) = req.content_base64 {
+            B64.decode(b64.trim())
+                .map_err(|e| AppError::bad_request(format!("invalid base64 payload: {e}")))?
+        } else if let Some(text) = req.content_text {
+            text.into_bytes()
+        } else {
+            return Err(AppError::bad_request(
+                "expected 'content_text' or 'content_base64'",
+            ));
+        };
+        let mut docs = docs_slot
+            .lock()
+            .map_err(|_| AppError::internal("session docs mutex poisoned"))?;
+        docs.add_file(&req.name, &raw)
+            .map_err(|e| AppError::bad_request(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("session doc parse task failed: {e}")))??;
     Ok(Json(summary))
 }
 
@@ -1452,12 +1543,13 @@ async fn api_search_knowledge(
     Json(req): Json<KnowledgeSearchRequest>,
 ) -> Json<Vec<KnowledgeHit>> {
     let limit = req.limit.unwrap_or(5).clamp(1, 10);
-    Json(search_packs(
-        &state.layout.knowledge_dir(),
-        &req.query,
-        limit,
-        1_200,
-    ))
+    let knowledge_dir = state.layout.knowledge_dir();
+    let query = req.query;
+    let hits =
+        tokio::task::spawn_blocking(move || search_packs(&knowledge_dir, &query, limit, 1_200))
+            .await
+            .unwrap_or_default();
+    Json(hits)
 }
 
 // ---------------------------------------------------------------------------
@@ -1503,6 +1595,15 @@ fn bridge_token(state: &RuntimeState, create: bool) -> Result<Option<String>, Ap
     let token = if let Some(tok) = existing {
         Some(tok)
     } else if create {
+        // Security invariant: never mint and persist a plaintext bridge-token
+        // when the on-drive vault is enabled but currently locked.
+        if state.layout.vault_path().exists() && key.is_none() {
+            return Err(AppError {
+                status: StatusCode::LOCKED,
+                message: "vault is locked; unlock the vault before creating a bridge token".into(),
+                openai_type: Some("invalid_request_error"),
+            });
+        }
         let fresh = bridge::generate_token()
             .map_err(|e| AppError::internal(format!("generating bridge token: {e}")))?;
         write_secret_file(&path, &fresh, BRIDGE_TOKEN_AAD, key.as_ref())
@@ -1603,11 +1704,14 @@ fn resolve_bridge_model(state: &RuntimeState, name: &str, ctx_tokens: u32) -> Op
 
     // Never ask llama-server for more context than the model was trained for.
     let trained_cap = usbuddy_core::gguf::read_arch_meta(&model_path).map(|a| a.context_length);
+    let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
     Some(LaunchParams {
         model_id,
         model_path,
         model_bytes,
         context_tokens: bridge::clamp_ctx_tokens(ctx_tokens, trained_cap),
+        kv_cache_type: prefs.kv_cache_type,
+        speculative_decoding: prefs.speculative_decoding,
     })
 }
 
@@ -1665,7 +1769,10 @@ async fn ensure_bridge_model(
     // whose trained cap is below the pref doesn't reload forever.
     let already_serving = running
         && loaded.as_ref().is_some_and(|p| {
-            p.model_id == params.model_id && p.context_tokens == params.context_tokens
+            p.model_id == params.model_id
+                && p.context_tokens == params.context_tokens
+                && p.kv_cache_type == params.kv_cache_type
+                && p.speculative_decoding == params.speculative_decoding
         });
     if already_serving {
         return Ok(params.model_id);
@@ -1760,7 +1867,7 @@ async fn v1_messages(
         .map_err(|e| AppError::bad_request(e).with_openai_type("invalid_request_error"))?;
 
     let client = reqwest::Client::new();
-    let upstream = format!("http://127.0.0.1:{LLAMA_SERVER_PORT}/v1/chat/completions");
+    let upstream = format!("http://127.0.0.1:{}/v1/chat/completions", state.llama_port);
     let resp = client
         .post(&upstream)
         .json(&openai_req)
@@ -1789,36 +1896,43 @@ async fn v1_messages(
         return Ok(Json(anth_json).into_response());
     }
 
-    // Streaming SSE translation: read OpenAI SSE lines and emit Anthropic SSE events.
-    let raw_sse = resp.text().await.map_err(|e| {
-        AppError::bad_gateway(format!("upstream stream read failed: {e}")).into_openai()
-    })?;
-    let mut out = String::new();
-    let mut started = false;
-    let mut output_tokens = 0u64;
-    for line in raw_sse.lines() {
-        let Some(data) = line.strip_prefix("data:").map(str::trim) else {
-            continue;
-        };
-        if data == "[DONE]" {
-            break;
+    // True incremental SSE streaming: translate each upstream chunk on the fly
+    // and flush Anthropic SSE frames immediately to the client.
+    let mut byte_stream = resp.bytes_stream();
+    let mut translator = anthropic::AnthropicSseTranslator::new(served_model);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(32);
+
+    tokio::spawn(async move {
+        while let Some(item) = byte_stream.next().await {
+            match item {
+                Ok(chunk) => {
+                    let events = translator.push_bytes(&chunk);
+                    if !events.is_empty()
+                        && tx.send(Ok(axum::body::Bytes::from(events))).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
+                    return;
+                }
+            }
         }
-        if let Ok(chunk) = serde_json::from_str::<serde_json::Value>(data) {
-            out.push_str(&anthropic::openai_sse_chunk_to_anthropic_events(
-                &chunk,
-                &served_model,
-                &mut started,
-                &mut output_tokens,
-            ));
+        let tail = translator.finish();
+        if !tail.is_empty() {
+            let _ = tx.send(Ok(axum::body::Bytes::from(tail))).await;
         }
-    }
-    if started {
-        out.push_str(&anthropic::anthropic_sse_finish(output_tokens));
-    }
+    });
+
+    let stream_body = Body::from_stream(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)));
 
     Ok((
-        [(header::CONTENT_TYPE, "text/event-stream; charset=utf-8")],
-        out,
+        [
+            (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        stream_body,
     )
         .into_response())
 }
@@ -1854,9 +1968,16 @@ async fn bridge_completion(
     touch_activity(&state);
 
     // llama-server ignores the `model` field, so the body goes through as-is.
-    proxy_to_llama(Method::POST, upstream_path, "", &headers, body_bytes)
-        .await
-        .map_err(AppError::into_openai)
+    proxy_to_llama(
+        state.llama_port,
+        Method::POST,
+        upstream_path,
+        "",
+        &headers,
+        body_bytes,
+    )
+    .await
+    .map_err(AppError::into_openai)
 }
 
 // ---------------------------------------------------------------------------

@@ -44,6 +44,7 @@ export function Header() {
     const [dismissSpeedWarn, setDismissSpeedWarn] = useState(false);
     const [vaultModalOpen, setVaultModalOpen] = useState(false);
     const [passphrase, setPassphrase] = useState("");
+    const [confirmPassphrase, setConfirmPassphrase] = useState("");
     const [vaultErr, setVaultErr] = useState<string | null>(null);
 
     const onToggleSave = async (next: boolean) => {
@@ -71,6 +72,10 @@ export function Header() {
     const onVaultSubmit = async (e: React.FormEvent) => {
         e.preventDefault();
         setVaultErr(null);
+        if (!vaultEnabled && passphrase !== confirmPassphrase) {
+            setVaultErr("Passphrases do not match.");
+            return;
+        }
         try {
             if (vaultEnabled) {
                 await unlockVault(passphrase);
@@ -78,6 +83,7 @@ export function Header() {
                 await enableVault(passphrase);
             }
             setPassphrase("");
+            setConfirmPassphrase("");
             setVaultModalOpen(false);
         } catch (err) {
             setVaultErr((err as Error).message);
@@ -133,6 +139,7 @@ export function Header() {
                                 } else {
                                     setVaultErr(null);
                                     setPassphrase("");
+                                    setConfirmPassphrase("");
                                     setVaultModalOpen(true);
                                 }
                             }}
@@ -225,12 +232,28 @@ export function Header() {
                             placeholder="Passphrase (min 8 chars)"
                             className="mt-3 w-full rounded-lg border border-line bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
                         />
+                        {!vaultEnabled && (
+                            <input
+                                type="password"
+                                value={confirmPassphrase}
+                                onChange={(e) => setConfirmPassphrase(e.target.value)}
+                                placeholder="Confirm passphrase"
+                                className="mt-2 w-full rounded-lg border border-line bg-bg px-3 py-2 text-sm text-fg outline-none focus:border-accent"
+                            />
+                        )}
                         {vaultErr && <p className="mt-2 text-xs text-danger">{vaultErr}</p>}
                         <div className="mt-4 flex justify-end gap-2">
                             <Button type="button" variant="ghost" size="sm" onClick={() => setVaultModalOpen(false)}>
                                 Cancel
                             </Button>
-                            <Button type="submit" variant="primary" size="sm" disabled={passphrase.length < 8}>
+                            <Button
+                                type="submit"
+                                variant="primary"
+                                size="sm"
+                                disabled={
+                                    passphrase.length < 8 || (!vaultEnabled && confirmPassphrase.length < 8)
+                                }
+                            >
                                 {vaultEnabled ? "Unlock" : "Encrypt & enable"}
                             </Button>
                         </div>

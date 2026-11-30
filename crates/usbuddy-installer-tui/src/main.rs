@@ -492,7 +492,21 @@ impl App {
             entry.size_bytes as f64 / 1_073_741_824.0
         ));
         match download_verified(&url, &dest, Some(&entry.sha256)) {
-            Ok(sha) => self.log(format!("✓ Saved {} (sha256={sha})", dest.display())),
+            Ok(sha) => {
+                self.log(format!("✓ Saved {} (sha256={sha})", dest.display()));
+                if let Some(mm) = &entry.mmproj {
+                    let mm_dest = layout.models_dir().join(&mm.file_name);
+                    if !mm_dest.exists() {
+                        self.log(format!("→ Downloading vision projector {} …", mm.file_name));
+                        match download_verified(&mm.source.url, &mm_dest, Some(&mm.sha256)) {
+                            Ok(mm_sha) => {
+                                self.log(format!("✓ Saved {} (sha256={mm_sha})", mm_dest.display()))
+                            }
+                            Err(error) => self.log_err("mmproj download", error),
+                        }
+                    }
+                }
+            }
             Err(error) => self.log_err("download", error),
         }
     }

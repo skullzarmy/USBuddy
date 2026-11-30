@@ -780,6 +780,40 @@ impl App {
         };
         self.log(format!("➕ queued: {}", item.label));
         self.queue.push(item);
+
+        // If the catalog entry declares a vision projector (`mmproj`) sidecar,
+        // enqueue it too so vision works out of the box without manual copies.
+        if let Some(mm) = &entry.mmproj {
+            let mm_dest = layout.models_dir().join(&mm.file_name);
+            let mm_queued = self.queue.snapshot().into_iter().any(|i| {
+                i.file_name == mm.file_name
+                    && matches!(i.status, QueueStatus::Pending | QueueStatus::Running)
+            });
+            if !mm_dest.exists() && !mm_queued {
+                let mm_id = self.next_queue_id;
+                self.next_queue_id += 1;
+                let mm_item = QueueItem {
+                    id: mm_id,
+                    label: format!(
+                        "{} vision projector ({:.0} MiB)",
+                        entry.display_name,
+                        mm.size_bytes as f64 / (1024.0 * 1024.0)
+                    ),
+                    file_name: mm.file_name.clone(),
+                    url: mm.source.url.clone(),
+                    expected_sha256: mm.sha256.clone(),
+                    dest: mm_dest,
+                    bytes_total: Some(mm.size_bytes),
+                    bytes_done: 0,
+                    status: QueueStatus::Pending,
+                    started: None,
+                    finished: None,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                };
+                self.log(format!("➕ queued: {}", mm_item.label));
+                self.queue.push(mm_item);
+            }
+        }
     }
 
     fn action_cancel_queue_item(&mut self, id: u64) {

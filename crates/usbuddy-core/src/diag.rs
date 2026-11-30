@@ -94,6 +94,7 @@ pub fn probe_drive_read_speed(drive_root: &Path) -> DriveSpeedReport {
     let Ok(mut file) = File::open(&sample_path) else {
         return DriveSpeedReport::unknown();
     };
+    disable_os_read_cache(&file);
 
     let mut buf = vec![0u8; CHUNK_SIZE];
     let mut total = 0usize;
@@ -113,6 +114,23 @@ pub fn probe_drive_read_speed(drive_root: &Path) -> DriveSpeedReport {
     let mb_per_sec = (total as f64 / (1024.0 * 1024.0)) / elapsed;
     DriveSpeedReport::classify(mb_per_sec, total as u64)
 }
+
+/// Best-effort bypass of the OS page cache so sequential read probes measure
+/// actual USB link throughput rather than warm RAM cache.
+#[cfg(target_os = "macos")]
+fn disable_os_read_cache(file: &File) {
+    use std::os::fd::AsRawFd;
+    const F_NOCACHE: i32 = 48;
+    unsafe extern "C" {
+        fn fcntl(fd: i32, cmd: i32, ...) -> i32;
+    }
+    unsafe {
+        let _ = fcntl(file.as_raw_fd(), F_NOCACHE, 1i32);
+    }
+}
+
+#[cfg(not(target_os = "macos"))]
+fn disable_os_read_cache(_file: &File) {}
 
 fn pick_probe_file(drive_root: &Path) -> Option<PathBuf> {
     let mut best: Option<(u64, PathBuf)> = None;

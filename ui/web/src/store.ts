@@ -95,6 +95,7 @@ interface AppStore {
     sessionFiles: SessionDocSummary[];
     useKnowledge: boolean;
     tokensPerSec: number | null;
+    prefsChangedSinceLaunch: boolean;
 
     // --- actions ---
     boot: () => Promise<void>;
@@ -299,6 +300,7 @@ export const useAppStore = create<AppStore>((set, get) => {
         sessionFiles: [],
         useKnowledge: false,
         tokensPerSec: null,
+        prefsChangedSinceLaunch: false,
 
         boot: async () => {
             try {
@@ -362,12 +364,18 @@ export const useAppStore = create<AppStore>((set, get) => {
             }).catch((err: Error) => ({ ok: false, error: err.message }) as const);
             if (result.ok) {
                 const band = "ram_band" in result ? (result.ram_band ?? null) : null;
-                set({
+                // Re-fetch status immediately so the detected GPU backend
+                // (Metal/CUDA/Vulkan/ROCm/CPU) and vision capability appear in
+                // the header without requiring a manual page reload.
+                const freshStatus = await fetchStatus().catch(() => null);
+                set((s) => ({
+                    status: freshStatus ?? s.status,
                     launching: false,
                     launchStatus: "Model running",
                     launchBand: band === "green" || band === "yellow" || band === "red" ? band : null,
                     llamaRunning: true,
-                });
+                    prefsChangedSinceLaunch: false,
+                }));
             } else {
                 set({ launching: false, launchStatus: `Error: ${result.error}`, launchBand: null });
             }
@@ -376,7 +384,13 @@ export const useAppStore = create<AppStore>((set, get) => {
         stop: async () => {
             if (inflight) inflight.abort();
             await stopModel();
-            set({ llamaRunning: false, launchStatus: "Model stopped.", launchBand: null });
+            set({
+                llamaRunning: false,
+                launchStatus: "Model stopped.",
+                launchBand: null,
+                tokensPerSec: null,
+                prefsChangedSinceLaunch: false,
+            });
         },
 
         send: async (text) => {
@@ -435,46 +449,60 @@ export const useAppStore = create<AppStore>((set, get) => {
         },
 
         setKvCacheType: async (kv) => {
-            set({ kvCacheType: kv });
+            set((s) => ({
+                kvCacheType: kv,
+                prefsChangedSinceLaunch: s.llamaRunning || s.prefsChangedSinceLaunch,
+            }));
             await putPrefs({ kv_cache_type: kv });
         },
 
         setSpeculativeDecoding: async (enabled) => {
-            set({ speculativeDecoding: enabled });
+            set((s) => ({
+                speculativeDecoding: enabled,
+                prefsChangedSinceLaunch: s.llamaRunning || s.prefsChangedSinceLaunch,
+            }));
             await putPrefs({ speculative_decoding: enabled });
         },
 
         enableVault: async (passphrase) => {
             const res = await enableVaultApi(passphrase);
-            const chats = await fetchChats();
-            set({
+            const [chats, freshStatus] = await Promise.all([fetchChats(), fetchStatus().catch(() => null)]);
+            set((s) => ({
+                status: freshStatus ?? s.status,
                 vaultEnabled: res.enabled,
                 vaultUnlocked: res.unlocked,
                 savedChats: chats,
                 statusLine: `Vault enabled (${res.migrated_chats ?? 0} chats encrypted).`,
-            });
+            }));
         },
 
         unlockVault: async (passphrase) => {
             const res = await unlockVaultApi(passphrase);
-            const [chats, bridge] = await Promise.all([fetchChats(), fetchBridge()]);
-            set({
+            const [chats, bridge, freshStatus] = await Promise.all([
+                fetchChats(),
+                fetchBridge(),
+                fetchStatus().catch(() => null),
+            ]);
+            set((s) => ({
+                status: freshStatus ?? s.status,
                 vaultEnabled: res.enabled,
                 vaultUnlocked: res.unlocked,
                 savedChats: chats,
                 bridge,
                 statusLine: "Vault unlocked in RAM.",
-            });
+            }));
         },
 
         lockVault: async () => {
             const res = await lockVaultApi();
-            set({
+            const freshStatus = await fetchStatus().catch(() => null);
+            set((s) => ({
+                status: freshStatus ?? s.status,
                 vaultEnabled: res.enabled,
                 vaultUnlocked: res.unlocked,
                 savedChats: [],
                 statusLine: "Vault locked (key zeroized).",
-            });
+            }));
         },
 
         selectPrompt: (id) => set({ selectedPromptId: id }),
