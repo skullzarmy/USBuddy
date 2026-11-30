@@ -12,10 +12,11 @@
 //! - Resilience: all metadata and sealed files are written atomically via
 //!   `crate::atomic` so a mid-write USB yank never corrupts the vault.
 //!
-//! Plaintext auditability invariant: `license-prefs.toml` and
-//! `runtime-prefs.toml` stay plaintext at `.usbuddy/` so anyone borrowing the
-//! stick can audit what was agreed to and what modes are enabled. The vault
-//! protects runtime-owned sensitive state (saved chats and `bridge-token`).
+//! Plaintext auditability invariant: `license-prefs.toml`,
+//! `runtime-prefs.toml`, `bridge-token`, and `hf-token` stay plaintext at
+//! `.usbuddy/` (per `docs/EDITOR-INTEGRATION.md` and `docs/ARCHITECTURE.md`)
+//! so configured editors keep working across sessions. The vault protects
+//! saved conversation history under `.usbuddy/chats/`.
 
 use std::{fmt, fs, path::Path};
 

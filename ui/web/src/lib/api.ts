@@ -105,6 +105,7 @@ export interface BridgeInfo {
     ctx_tokens: number;
     base_url: string;
     token: string | null;
+    token_locked?: boolean;
     models: string[];
     min_ctx_tokens: number;
 }

@@ -1475,20 +1475,17 @@ async fn api_vault_enable(
         ));
     }
     let chats_dir = state.layout.chats_dir();
-    let bridge_token_path = state.layout.bridge_token_path();
     let passphrase = req.passphrase;
 
     // Argon2id (64 MiB) + atomic chat migration run on a blocking thread so
-    // Tokio workers stay responsive.
+    // Tokio workers stay responsive. `.usbuddy/bridge-token` stays plaintext
+    // per docs/EDITOR-INTEGRATION.md so configured editors keep working across
+    // sessions without requiring a vault unlock first.
     let (key, migrated_chats) = tokio::task::spawn_blocking(move || {
         let key = init_vault(&vault_path, &passphrase)
             .map_err(|e| AppError::bad_request(e.to_string()))?;
         let migrated_chats = chats::migrate_plaintext_to_vault(&chats_dir, &key)
             .map_err(|e| AppError::internal(format!("migrating chats to vault: {e}")))?;
-        if let Ok(Some(plain)) = read_secret_file(&bridge_token_path, BRIDGE_TOKEN_AAD, None) {
-            write_secret_file(&bridge_token_path, &plain, BRIDGE_TOKEN_AAD, Some(&key))
-                .map_err(|e| AppError::internal(format!("sealing bridge token: {e}")))?;
-        }
         Ok::<_, AppError>((key, migrated_chats))
     })
     .await
@@ -1523,6 +1520,20 @@ async fn api_vault_unlock(
             message: "incorrect vault passphrase".into(),
             openai_type: None,
         })?;
+
+    // Self-heal sticks whose `bridge-token` was sealed by an earlier build:
+    // unwrap it back to plaintext atomically so editors never break on lock.
+    let bridge_path = state.layout.bridge_token_path();
+    if let Ok(raw) = std::fs::read_to_string(&bridge_path)
+        && usbuddy_core::vault::try_parse_sealed(&raw).is_some()
+        && let Ok(Some(plain)) = read_secret_file(&bridge_path, BRIDGE_TOKEN_AAD, Some(&key))
+    {
+        let _ = write_secret_file(&bridge_path, &plain, BRIDGE_TOKEN_AAD, None);
+        if let Ok(mut cached) = state.bridge_token.lock() {
+            *cached = Some(plain);
+        }
+    }
+
     *state
         .vault_key
         .lock()
@@ -1641,6 +1652,16 @@ async fn api_search_knowledge(
 /// the user explicitly drove — enabling the bridge, rotating the token, or
 /// serving a request while the bridge is already enabled. Merely *reading*
 /// the bridge panel must not write to the drive.
+fn bridge_token_is_sealed_and_locked(state: &RuntimeState) -> bool {
+    let path = state.layout.bridge_token_path();
+    if active_vault_key(state).is_some() {
+        return false;
+    }
+    std::fs::read_to_string(&path)
+        .ok()
+        .is_some_and(|raw| usbuddy_core::vault::try_parse_sealed(&raw).is_some())
+}
+
 fn bridge_token(state: &RuntimeState, create: bool) -> Result<Option<String>, AppError> {
     {
         let cached = state
@@ -1656,35 +1677,20 @@ fn bridge_token(state: &RuntimeState, create: bool) -> Result<Option<String>, Ap
     let key = active_vault_key(state);
     let existing = match read_secret_file(&path, BRIDGE_TOKEN_AAD, key.as_ref()) {
         Ok(v) => v,
-        Err(e) if !create => {
-            // Vault is locked; don't crash the bridge panel on read.
-            let _ = e;
+        Err(_) => {
+            // Legacy sealed bridge-token while vault is locked — return None
+            // so the bridge panel can render a clear unlock prompt instead of
+            // failing PUT /api/bridge with 423.
             return Ok(None);
-        }
-        Err(e) => {
-            return Err(AppError {
-                status: StatusCode::LOCKED,
-                message: e.to_string(),
-                openai_type: Some("invalid_request_error"),
-            });
         }
     };
 
     let token = if let Some(tok) = existing {
         Some(tok)
     } else if create {
-        // Security invariant: never mint and persist a plaintext bridge-token
-        // when the on-drive vault is enabled but currently locked.
-        if state.layout.vault_path().exists() && key.is_none() {
-            return Err(AppError {
-                status: StatusCode::LOCKED,
-                message: "vault is locked; unlock the vault before creating a bridge token".into(),
-                openai_type: Some("invalid_request_error"),
-            });
-        }
         let fresh = bridge::generate_token()
             .map_err(|e| AppError::internal(format!("generating bridge token: {e}")))?;
-        write_secret_file(&path, &fresh, BRIDGE_TOKEN_AAD, key.as_ref())
+        write_secret_file(&path, &fresh, BRIDGE_TOKEN_AAD, None)
             .map_err(|e| AppError::internal(format!("saving bridge token: {e}")))?;
         Some(fresh)
     } else {
@@ -2105,11 +2111,13 @@ async fn bridge_completion(
 
 fn bridge_info(state: &RuntimeState, create_token: bool) -> Result<BridgeInfo, AppError> {
     let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
+    let token_locked = bridge_token_is_sealed_and_locked(state);
     Ok(BridgeInfo {
         enabled: prefs.bridge_enabled,
         ctx_tokens: prefs.bridge_ctx_tokens,
         base_url: format!("http://127.0.0.1:{}/v1", state.port),
         token: bridge_token(state, create_token)?,
+        token_locked,
         models: bridge_model_ids(state),
         min_ctx_tokens: bridge::MIN_BRIDGE_CTX_TOKENS,
     })
@@ -2139,24 +2147,8 @@ async fn api_put_bridge(
 async fn api_rotate_bridge_token(
     State(state): State<Arc<RuntimeState>>,
 ) -> Result<Json<BridgeInfo>, AppError> {
-    let vault_enabled = state.layout.vault_path().exists();
-    let key = active_vault_key(&state);
-    if vault_enabled && key.is_none() {
-        return Err(AppError {
-            status: StatusCode::LOCKED,
-            message: "vault is locked; unlock the vault before rotating the bridge token".into(),
-            openai_type: None,
-        });
-    }
-    let token = bridge::generate_token()
+    let token = bridge::rotate_token(&state.layout.bridge_token_path())
         .map_err(|e| AppError::internal(format!("rotating bridge token: {e}")))?;
-    write_secret_file(
-        &state.layout.bridge_token_path(),
-        &token,
-        BRIDGE_TOKEN_AAD,
-        key.as_ref(),
-    )
-    .map_err(|e| AppError::internal(format!("saving rotated bridge token: {e}")))?;
     *state
         .bridge_token
         .lock()
@@ -2452,6 +2444,8 @@ struct BridgeInfo {
     /// `None` until the bridge has been enabled at least once — reading the
     /// panel must not mint a token.
     token: Option<String>,
+    /// True when a legacy sealed `bridge-token` is on disk and the vault is locked.
+    token_locked: bool,
     models: Vec<String>,
     min_ctx_tokens: u32,
 }
