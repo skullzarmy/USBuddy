@@ -167,13 +167,7 @@ fn search_single_pack(
     let mut scored: Vec<(usize, ContentEntry)> = Vec::new();
 
     for idx in 0..scan_count {
-        let entry_offset = read_u64_at(&mut file, header.title_ptr_pos + u64::from(idx) * 8)
-            .or_else(|_| {
-                let url_idx = read_u32_at(&mut file, header.title_ptr_pos + u64::from(idx) * 4)?;
-                read_u64_at(&mut file, header.url_ptr_pos + u64::from(url_idx) * 8)
-            });
-        // ZIM titlePtrPos stores u32 indices into urlPtrPos per spec; read properly.
-        let _ = entry_offset;
+        // ZIM titlePtrPos stores u32 indices into urlPtrPos per spec.
         let url_idx = read_u32_at(&mut file, header.title_ptr_pos + u64::from(idx) * 4)?;
         if url_idx >= header.article_count {
             continue;
