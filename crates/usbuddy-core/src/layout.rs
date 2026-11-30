@@ -248,6 +248,19 @@ impl DriveLayout {
         self.usbuddy_dir().join("chats")
     }
 
+    pub fn vault_path(&self) -> PathBuf {
+        self.usbuddy_dir().join("vault.json")
+    }
+
+    pub fn prompts_dir(&self) -> PathBuf {
+        self.usbuddy_dir().join("prompts")
+    }
+
+    /// Shared read-only offline `.zim` (Kiwix) knowledge packs at drive root.
+    pub fn knowledge_dir(&self) -> PathBuf {
+        self.root.join("knowledge")
+    }
+
     pub fn initialize_structure(&self, active_version: &str) -> Result<()> {
         fs::create_dir_all(&self.root)?;
         fs::create_dir_all(self.versions_dir())?;

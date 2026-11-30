@@ -35,6 +35,10 @@ export function Sidebar() {
     const bridge = useAppStore((s) => s.bridge);
     const setBridgeEnabled = useAppStore((s) => s.setBridgeEnabled);
     const setBridgePanelOpen = useAppStore((s) => s.setBridgePanelOpen);
+    const kvCacheType = useAppStore((s) => s.kvCacheType);
+    const setKvCacheType = useAppStore((s) => s.setKvCacheType);
+    const speculativeDecoding = useAppStore((s) => s.speculativeDecoding);
+    const setSpeculativeDecoding = useAppStore((s) => s.setSpeculativeDecoding);
     const model = useAppStore(selectedModel);
 
     // Cap the slider to the model's trained context length when known;
@@ -103,7 +107,7 @@ export function Sidebar() {
                         USBuddy
                     </h1>
                     <span className="text-[10px] font-semibold uppercase tracking-widest text-mute">
-                        portable · offline · yours
+                        ride or die · offline · no narcs
                     </span>
                 </div>
             </div>
@@ -150,6 +154,41 @@ export function Sidebar() {
                     </span>
                 </div>
                 <RamBadge />
+                <div className="flex items-center justify-between gap-2 pt-1 text-xs text-dim">
+                    <span>KV cache</span>
+                    <div className="inline-flex rounded-md border border-line-soft bg-bg p-0.5 font-mono text-[11px]">
+                        {(["f16", "q8_0", "q4_0"] as const).map((kv) => (
+                            <button
+                                key={kv}
+                                type="button"
+                                onClick={() => void setKvCacheType(kv)}
+                                className={`rounded px-2 py-0.5 transition-colors ${
+                                    kvCacheType === kv
+                                        ? "bg-accent text-bg font-semibold"
+                                        : "text-mute hover:text-fg"
+                                }`}
+                                title={
+                                    kv === "f16"
+                                        ? "Full F16 KV cache precision"
+                                        : kv === "q8_0"
+                                          ? "8-bit KV cache (~45% less context RAM, unlocks 16k+ ctx on 16 GB)"
+                                          : "4-bit KV cache (~70% less context RAM)"
+                                }
+                            >
+                                {kv.toUpperCase()}
+                            </button>
+                        ))}
+                    </div>
+                </div>
+                <label className="flex cursor-pointer items-center justify-between pt-0.5 text-xs text-dim">
+                    <span title="Use a smaller draft model (-md) when installed and within combined RAM headroom">
+                        Speculative decoding
+                    </span>
+                    <Switch
+                        checked={speculativeDecoding}
+                        onCheckedChange={(v) => void setSpeculativeDecoding(v)}
+                    />
+                </label>
             </div>
 
             {/* launch / stop */}

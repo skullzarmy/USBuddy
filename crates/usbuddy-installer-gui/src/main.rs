@@ -1130,7 +1130,7 @@ impl App {
                                 .color(egui::Color32::from_rgb(0x2d, 0xa3, 0xf6)),
                         );
                         ui.label(
-                            egui::RichText::new("offline · portable")
+                            egui::RichText::new("ride or die · no narcs")
                                 .size(10.0)
                                 .color(egui::Color32::from_rgb(0x6b, 0x77, 0x85)),
                         );
@@ -2107,9 +2107,54 @@ impl App {
                 .collect();
 
             let mut to_download: Option<ModelEntry> = None;
+            let mut to_download_preset: Vec<ModelEntry> = Vec::new();
             let mut to_remove: Option<String> = None;
             let mut to_cancel_queue: Option<u64> = None;
             let memory = self.memory;
+
+            // Quick one-click stick presets derived from the active catalog.
+            let presets = catalog.stick_presets();
+            if !presets.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Stick presets:").strong());
+                    for preset in &presets {
+                        let missing: Vec<ModelEntry> = preset
+                            .model_ids
+                            .iter()
+                            .filter_map(|id| catalog.models.iter().find(|m| m.id == *id))
+                            .filter(|m| {
+                                !installed_files.contains(&m.file_name)
+                                    && !queued_items.iter().any(|q| q.file_name == m.file_name)
+                            })
+                            .cloned()
+                            .collect();
+                        let label = if missing.is_empty() {
+                            format!("{} ✓", preset.name)
+                        } else {
+                            format!(
+                                "{} ({:.1} GiB)",
+                                preset.name,
+                                preset.total_size_bytes as f64 / 1_073_741_824.0
+                            )
+                        };
+                        let resp = ui
+                            .add_enabled(
+                                !missing.is_empty() && !self.drive.trim().is_empty(),
+                                egui::Button::new(label),
+                            )
+                            .on_hover_text(format!(
+                                "{}\nModels: {}\nRecommended drive: {} GB+ (USB 3.2 Gen 2 / NVMe recommended)",
+                                preset.description,
+                                preset.model_ids.join(", "),
+                                preset.recommended_drive_gb
+                            ));
+                        if resp.clicked() {
+                            to_download_preset = missing;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+            }
 
             egui::Grid::new("models-grid")
                 .num_columns(5)
@@ -2209,6 +2254,9 @@ impl App {
                 });
 
             if let Some(entry) = to_download {
+                self.action_download(entry);
+            }
+            for entry in to_download_preset {
                 self.action_download(entry);
             }
             if let Some(file_name) = to_remove {

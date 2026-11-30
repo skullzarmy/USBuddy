@@ -11,9 +11,12 @@ const bandClasses = {
 
 const bandDots = { green: "🟢", yellow: "🟡", red: "🔴" } as const;
 
+const KV_SCALE = { f16: 1.0, q8_0: 0.55, q4_0: 0.3 } as const;
+
 export function RamBadge() {
     const status = useAppStore((s) => s.status);
     const contextTokens = useAppStore((s) => s.contextTokens);
+    const kvCacheType = useAppStore((s) => s.kvCacheType);
     const model = useAppStore(selectedModel);
 
     if (!status || !model) return null;
@@ -21,7 +24,8 @@ export function RamBadge() {
         return <span className="text-xs text-mute">unknown size</span>;
     }
 
-    const kvPerToken = model.arch ? archKvBytesPerTokenF16(model.arch) : FALLBACK_KV_BYTES_PER_TOKEN;
+    const kvF16 = model.arch ? archKvBytesPerTokenF16(model.arch) : FALLBACK_KV_BYTES_PER_TOKEN;
+    const kvPerToken = Math.ceil(kvF16 * KV_SCALE[kvCacheType]);
     const fit = previewFit(model.sizeBytes, contextTokens, kvPerToken, status.ram.available_bytes);
 
     const archNote = model.arch

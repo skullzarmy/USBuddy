@@ -3,15 +3,25 @@ import {
     type BridgeInfo,
     type ChatMessage,
     type ChatSummary,
+    type KvCacheType,
+    type PromptPreset,
     type RuntimeStatus,
+    type SessionDocSummary,
+    clearSessionFilesApi,
     deleteChatApi,
+    deleteSessionFileApi,
+    enableVaultApi,
     fetchBridge,
     fetchChat,
     fetchChats,
     fetchPrefs,
+    fetchPrompts,
+    fetchSessionFiles,
     fetchStatus,
+    fetchVault,
     generateChatTitle,
     launchModel,
+    lockVaultApi,
     newUuid,
     putBridge,
     putChat,
@@ -21,6 +31,8 @@ import {
     stopModel,
     streamChatCompletion,
     toModelMessages,
+    unlockVaultApi,
+    uploadSessionFileApi,
 } from "./lib/api";
 import type { ArchMeta } from "./lib/api";
 
@@ -73,6 +85,17 @@ interface AppStore {
     bridge: BridgeInfo | null;
     bridgePanelOpen: boolean;
 
+    // --- vault, diagnostics, presets, session RAG, offline knowledge ---
+    kvCacheType: KvCacheType;
+    speculativeDecoding: boolean;
+    vaultEnabled: boolean;
+    vaultUnlocked: boolean;
+    prompts: PromptPreset[];
+    selectedPromptId: string;
+    sessionFiles: SessionDocSummary[];
+    useKnowledge: boolean;
+    tokensPerSec: number | null;
+
     // --- actions ---
     boot: () => Promise<void>;
     selectModel: (id: string) => void;
@@ -81,11 +104,23 @@ interface AppStore {
     launch: () => Promise<void>;
     stop: () => Promise<void>;
     send: (text: string) => Promise<void>;
+    editAndResend: (key: string, newText: string) => Promise<void>;
+    regenerate: (key: string) => Promise<void>;
     stopGeneration: () => void;
     newChat: () => Promise<void>;
     loadChat: (id: string) => Promise<void>;
     deleteChat: (id: string) => Promise<void>;
     setSaveChats: (save: boolean) => Promise<void>;
+    setKvCacheType: (kv: KvCacheType) => Promise<void>;
+    setSpeculativeDecoding: (enabled: boolean) => Promise<void>;
+    enableVault: (passphrase: string) => Promise<void>;
+    unlockVault: (passphrase: string) => Promise<void>;
+    lockVault: () => Promise<void>;
+    selectPrompt: (id: string) => void;
+    attachFile: (file: File) => Promise<void>;
+    removeSessionFile: (id: string) => Promise<void>;
+    clearSessionFiles: () => Promise<void>;
+    setUseKnowledge: (use: boolean) => void;
     setBridgeEnabled: (enabled: boolean) => Promise<void>;
     setBridgeCtxTokens: (tokens: number) => Promise<void>;
     rotateBridgeKey: () => Promise<void>;
@@ -199,14 +234,24 @@ export const useAppStore = create<AppStore>((set, get) => {
 
         let accum = "";
         try {
+            const { prompts, selectedPromptId, useKnowledge } = get();
+            const preset = prompts.find((p) => p.id === selectedPromptId);
             const history = get().messages.filter((m) => !m.streaming);
+            const payload = toModelMessages(history.map((m) => ({ role: m.role, content: m.content })));
+            if (preset?.system_prompt.trim()) {
+                payload.unshift({ role: "system", content: preset.system_prompt.trim() });
+            }
             accum = await streamChatCompletion(
                 selectedModelId,
-                toModelMessages(history.map((m) => ({ role: m.role, content: m.content }))),
+                payload,
                 controller.signal,
                 (acc) => {
                     accum = acc;
                     patchBubble({ content: acc });
+                },
+                {
+                    useKnowledge,
+                    onTokPerSec: (tps) => set({ tokensPerSec: tps }),
                 },
             );
             patchBubble({ content: accum, placeholder: "(empty response)", streaming: false });
@@ -245,14 +290,26 @@ export const useAppStore = create<AppStore>((set, get) => {
         currentChatId: null,
         bridge: null,
         bridgePanelOpen: false,
+        kvCacheType: "f16",
+        speculativeDecoding: false,
+        vaultEnabled: false,
+        vaultUnlocked: false,
+        prompts: [],
+        selectedPromptId: "default",
+        sessionFiles: [],
+        useKnowledge: false,
+        tokensPerSec: null,
 
         boot: async () => {
             try {
-                const [status, prefs, chats, bridge] = await Promise.all([
+                const [status, prefs, chats, bridge, prompts, vault, sessionFiles] = await Promise.all([
                     fetchStatus(),
                     fetchPrefs(),
                     fetchChats(),
                     fetchBridge(),
+                    fetchPrompts(),
+                    fetchVault(),
+                    fetchSessionFiles(),
                 ]);
                 const models = buildModels(status);
                 const { selectedModelId } = get();
@@ -267,8 +324,14 @@ export const useAppStore = create<AppStore>((set, get) => {
                     selectedModelId: selected,
                     llamaRunning: status.llama_running,
                     saveChats: !!prefs.save_chats,
+                    kvCacheType: prefs.kv_cache_type ?? "f16",
+                    speculativeDecoding: !!prefs.speculative_decoding,
                     savedChats: chats,
                     bridge,
+                    prompts,
+                    vaultEnabled: vault.enabled,
+                    vaultUnlocked: vault.unlocked,
+                    sessionFiles,
                 });
             } catch (err) {
                 set({ statusLine: `Runtime API unavailable: ${(err as Error).message}` });
@@ -337,6 +400,104 @@ export const useAppStore = create<AppStore>((set, get) => {
                 activeStream = null;
             }
         },
+
+        editAndResend: async (key, newText) => {
+            const trimmed = newText.trim();
+            const { llamaRunning, messages } = get();
+            if (!trimmed || !llamaRunning) return;
+            const idx = messages.findIndex((m) => m.key === key && m.role === "user");
+            if (idx === -1) return;
+            await abortActiveStream();
+            const next = messages.slice(0, idx);
+            next.push({ key: newUuid(), role: "user", content: trimmed });
+            set({ messages: next });
+            activeStream = runStream();
+            try {
+                await activeStream;
+            } finally {
+                activeStream = null;
+            }
+        },
+
+        regenerate: async (key) => {
+            const { llamaRunning, messages } = get();
+            if (!llamaRunning) return;
+            const idx = messages.findIndex((m) => m.key === key && m.role === "assistant");
+            if (idx === -1) return;
+            await abortActiveStream();
+            set({ messages: messages.slice(0, idx) });
+            activeStream = runStream();
+            try {
+                await activeStream;
+            } finally {
+                activeStream = null;
+            }
+        },
+
+        setKvCacheType: async (kv) => {
+            set({ kvCacheType: kv });
+            await putPrefs({ kv_cache_type: kv });
+        },
+
+        setSpeculativeDecoding: async (enabled) => {
+            set({ speculativeDecoding: enabled });
+            await putPrefs({ speculative_decoding: enabled });
+        },
+
+        enableVault: async (passphrase) => {
+            const res = await enableVaultApi(passphrase);
+            const chats = await fetchChats();
+            set({
+                vaultEnabled: res.enabled,
+                vaultUnlocked: res.unlocked,
+                savedChats: chats,
+                statusLine: `Vault enabled (${res.migrated_chats ?? 0} chats encrypted).`,
+            });
+        },
+
+        unlockVault: async (passphrase) => {
+            const res = await unlockVaultApi(passphrase);
+            const [chats, bridge] = await Promise.all([fetchChats(), fetchBridge()]);
+            set({
+                vaultEnabled: res.enabled,
+                vaultUnlocked: res.unlocked,
+                savedChats: chats,
+                bridge,
+                statusLine: "Vault unlocked in RAM.",
+            });
+        },
+
+        lockVault: async () => {
+            const res = await lockVaultApi();
+            set({
+                vaultEnabled: res.enabled,
+                vaultUnlocked: res.unlocked,
+                savedChats: [],
+                statusLine: "Vault locked (key zeroized).",
+            });
+        },
+
+        selectPrompt: (id) => set({ selectedPromptId: id }),
+
+        attachFile: async (file) => {
+            const doc = await uploadSessionFileApi(file);
+            set((s) => ({
+                sessionFiles: [...s.sessionFiles, doc],
+                statusLine: `Attached ${doc.name} in RAM (~${doc.estimated_tokens} tokens).`,
+            }));
+        },
+
+        removeSessionFile: async (id) => {
+            await deleteSessionFileApi(id);
+            set((s) => ({ sessionFiles: s.sessionFiles.filter((f) => f.id !== id) }));
+        },
+
+        clearSessionFiles: async () => {
+            await clearSessionFilesApi();
+            set({ sessionFiles: [] });
+        },
+
+        setUseKnowledge: (use) => set({ useKnowledge: use }),
 
         stopGeneration: () => {
             if (inflight) inflight.abort();

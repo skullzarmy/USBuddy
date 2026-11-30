@@ -58,7 +58,7 @@ pub fn run_tray(state: Arc<RuntimeState>, url: String) -> Result<()> {
 
     let tray_result = {
         let mut builder = TrayIconBuilder::new()
-            .with_tooltip("USBuddy — portable offline LLM")
+            .with_tooltip("USBuddy — ride or die offline LLM")
             .with_menu(Box::new(menu));
         if let Some(icon) = icon {
             builder = builder.with_icon(icon);
