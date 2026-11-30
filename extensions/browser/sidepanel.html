@@ -1,0 +1,84 @@
+<!doctype html>
+<html lang="en">
+<head>
+  <meta charset="utf-8" />
+  <meta name="viewport" content="width=device-width, initial-scale=1" />
+  <title>USBuddy — Local Page Companion</title>
+  <link rel="stylesheet" href="sidepanel.css" />
+</head>
+<body>
+  <div class="app">
+    <header class="header">
+      <div class="brand">
+        <img src="icons/icon-48.png" alt="USBuddy" class="logo" />
+        <div>
+          <div class="title">USBuddy</div>
+          <div id="conn-status" class="status disconnected">Not connected</div>
+        </div>
+      </div>
+      <div class="header-actions">
+        <button id="btn-new-chat" class="btn btn-ghost" title="Clear conversation">New</button>
+        <button id="btn-settings" class="btn btn-ghost" title="Bridge connection settings">Setup</button>
+      </div>
+    </header>
+
+    <section id="settings-panel" class="settings hidden">
+      <label class="field">
+        <span>Bridge Base URL</span>
+        <input id="input-base-url" type="url" placeholder="http://127.0.0.1:8765/v1" />
+      </label>
+      <label class="field">
+        <span>Bridge Token (from USBuddy sidebar → Developer bridge)</span>
+        <input id="input-token" type="password" placeholder="usb-…" />
+      </label>
+      <label class="field">
+        <span>Model</span>
+        <select id="select-model">
+          <option value="">(connect to load models)</option>
+        </select>
+      </label>
+      <div class="settings-actions">
+        <button id="btn-save-settings" class="btn btn-primary">Save &amp; connect</button>
+      </div>
+      <p class="hint">
+        Stays 100% local on <code>127.0.0.1</code>. Turn on <strong>Developer bridge</strong> in your USBuddy tab and paste the token here once.
+      </p>
+    </section>
+
+    <section class="page-bar">
+      <div class="page-controls">
+        <button id="btn-read-tab" class="btn btn-accent" title="Read the active tab's text and selection (nothing is read until you click)">
+          Read current tab
+        </button>
+        <button id="btn-quick-summarize" class="btn btn-chip" title="Read current tab and summarize it">Summarize</button>
+        <button id="btn-quick-points" class="btn btn-chip" title="Read current tab and extract key points">Key points</button>
+      </div>
+      <div id="page-chip" class="page-chip hidden">
+        <span id="page-chip-label" class="page-chip-label"></span>
+        <button id="btn-clear-page" class="chip-close" title="Detach page context">&times;</button>
+      </div>
+    </section>
+
+    <main id="messages" class="messages">
+      <div class="empty-state">
+        <p><strong>Local browser companion.</strong></p>
+        <p>Click <em>Read current tab</em> to share the page you're looking at with the offline model on your USBuddy stick — zero cloud, zero background tracking.</p>
+      </div>
+    </main>
+
+    <form id="chat-form" class="composer" autocomplete="off">
+      <textarea
+        id="chat-input"
+        rows="2"
+        placeholder="Ask about this page, or draft a reply… (Enter to send)"
+      ></textarea>
+      <div class="composer-actions">
+        <span id="status-note" class="status-note">Local only · no cloud</span>
+        <button id="btn-stop" type="button" class="btn btn-danger hidden">Stop</button>
+        <button id="btn-send" type="submit" class="btn btn-primary">Send</button>
+      </div>
+    </form>
+  </div>
+  <script src="sidepanel.js"></script>
+</body>
+</html>

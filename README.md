@@ -141,6 +141,15 @@ It exposes `summarize_locally`, `redact_locally`, and `classify_locally`
 backed by the offline model on the stick under the same RAM-fit gate —
 sensitive bytes never leave the host.
 
+### Browser Side Panel Companion (Opt-In)
+
+Want to chat privately about the webpage you're looking at or draft replies
+locally? Load [extensions/browser/](extensions/browser/README.md) as an
+unpacked Manifest V3 extension in Chrome, Edge, Brave, or Arc. It uses
+`activeTab` only (zero background tracking), talks strictly to your
+token-gated `127.0.0.1:8765/v1` bridge, and supports one-click **Read current
+tab** + human-in-the-loop **Insert into focused box**.
+
 ## Status
 
 Pre-release. Build from source; tagged releases will appear on the

@@ -626,19 +626,74 @@ async fn origin_guard(
     let origin = req
         .headers()
         .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok());
-    if !origin_allowed(origin, state.port) {
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let path = req.uri().path();
+    let is_v1 = path.starts_with("/v1/");
+    let is_ext_origin = is_v1 && extension_origin_allowed(origin.as_deref());
+
+    if !origin_allowed(origin.as_deref(), state.port) && !is_ext_origin {
         return Err(AppError {
             status: StatusCode::FORBIDDEN,
             message: format!(
                 "cross-origin request rejected (Origin: {}). The USBuddy runtime only \
-                 accepts requests from its own UI or from non-browser clients.",
-                origin.unwrap_or("<none>")
+                 accepts requests from its own UI, non-browser clients, or opt-in \
+                 browser extensions on /v1/*.",
+                origin.as_deref().unwrap_or("<none>")
             ),
             openai_type: None,
         });
     }
-    Ok(next.run(req).await)
+
+    // Handle CORS preflight strictly for opt-in browser extensions hitting the
+    // token-gated /v1/* bridge. Never uses `*` and never opens /api/*.
+    if is_ext_origin
+        && req.method() == Method::OPTIONS
+        && let Some(ext_origin) = origin.as_deref()
+    {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        attach_extension_cors_headers(resp.headers_mut(), ext_origin);
+        return Ok(resp);
+    }
+
+    let mut resp = next.run(req).await;
+    if is_ext_origin && let Some(ext_origin) = origin.as_deref() {
+        attach_extension_cors_headers(resp.headers_mut(), ext_origin);
+    }
+    Ok(resp)
+}
+
+fn attach_extension_cors_headers(headers: &mut HeaderMap, ext_origin: &str) {
+    if let Ok(val) = header::HeaderValue::from_str(ext_origin) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+    }
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        header::HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        header::HeaderValue::from_static("authorization, content-type, x-api-key"),
+    );
+    headers.insert(header::VARY, header::HeaderValue::from_static("Origin"));
+}
+
+/// Allows `chrome-extension://<id>` and `moz-extension://<id>` strictly on the
+/// bearer-token-gated `/v1/*` bridge so the opt-in USBuddy browser side panel
+/// can talk to localhost without opening `/api/*` or arbitrary web origins.
+fn extension_origin_allowed(origin: Option<&str>) -> bool {
+    let Some(o) = origin.map(str::trim) else {
+        return false;
+    };
+    let rest = o
+        .strip_prefix("chrome-extension://")
+        .or_else(|| o.strip_prefix("moz-extension://"));
+    match rest {
+        Some(id) if !id.is_empty() && id.len() <= 64 => {
+            id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }
+        _ => false,
+    }
 }
 
 /// `None` (no Origin header) means a non-browser client — allowed. Anything
@@ -2379,6 +2434,26 @@ mod tests {
         // Prefix tricks must not match.
         assert!(!origin_allowed(
             Some("http://127.0.0.1:8765.evil.com"),
+            8765
+        ));
+    }
+
+    #[test]
+    fn extension_origins_are_validated_strictly() {
+        assert!(extension_origin_allowed(Some(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+        )));
+        assert!(extension_origin_allowed(Some(
+            "moz-extension://12345678-1234-4321-8765-123456789abc"
+        )));
+        assert!(!extension_origin_allowed(Some("https://evil.example")));
+        assert!(!extension_origin_allowed(Some("chrome-extension://")));
+        assert!(!extension_origin_allowed(Some(
+            "chrome-extension://abc/path"
+        )));
+        // Extension origins must NOT pass the general /api/* origin_allowed check.
+        assert!(!origin_allowed(
+            Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop"),
             8765
         ));
     }
