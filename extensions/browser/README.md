@@ -21,5 +21,6 @@ Like the planned VS Code extension, this lives **off the stick** (you install it
 
 ## Security model
 
-- Permissions are minimal: `sidePanel`, `activeTab`, `scripting`, `storage`, and `host_permissions` limited to `http://127.0.0.1/*` and `http://localhost/*`.
+- Permissions are minimal: `sidePanel`, `activeTab`, `tabs`, `scripting`, `storage`, and `host_permissions` limited to `http://127.0.0.1/*` and `http://localhost/*`.
+- Uses `optional_host_permissions` (`http://*/*`, `https://*/*`) so no blanket website access is requested at install — if you switch tabs while the side panel is open and click **Read current tab**, Chrome prompts once for that specific site's origin.
 - USBuddy's runtime only allows extension CORS on the bearer-token-gated `/v1/*` bridge — `/api/*` remains strictly locked to USBuddy's own localhost origin.

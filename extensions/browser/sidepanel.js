@@ -134,6 +134,28 @@ function extractActiveTabContent(maxChars) {
   return { title, url, selection: selection.slice(0, 4000), text };
 }
 
+// Ensures we have host permission for `tab.url` before calling executeScript.
+// Chrome's `activeTab` grant only covers the tab active when the toolbar icon
+// was clicked — switching tabs while the side panel stays open drops it.
+// Using optional_host_permissions lets us request per-site access on click
+// without asking for blanket `<all_urls>` access at install time.
+async function ensureTabOriginPermission(tab) {
+  if (!tab.url) return true;
+  let originPattern;
+  try {
+    const parsed = new URL(tab.url);
+    if (parsed.protocol !== "http:" && parsed.protocol !== "https:") {
+      return false;
+    }
+    originPattern = `${parsed.origin}/*`;
+  } catch {
+    return false;
+  }
+  const has = await chrome.permissions.contains({ origins: [originPattern] });
+  if (has) return true;
+  return await chrome.permissions.request({ origins: [originPattern] });
+}
+
 async function readCurrentTab() {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) {
@@ -143,6 +165,7 @@ async function readCurrentTab() {
   if (
     tab.url &&
     (tab.url.startsWith("chrome://") ||
+      tab.url.startsWith("chrome-extension://") ||
       tab.url.startsWith("edge://") ||
       tab.url.startsWith("about:"))
   ) {
@@ -150,6 +173,11 @@ async function readCurrentTab() {
     return null;
   }
   try {
+    const granted = await ensureTabOriginPermission(tab);
+    if (!granted) {
+      el.statusNote.textContent = "Site access denied for this tab.";
+      return null;
+    }
     const [result] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: extractActiveTabContent,
@@ -201,6 +229,8 @@ async function insertIntoActiveTab(text) {
   const [tab] = await chrome.tabs.query({ active: true, currentWindow: true });
   if (!tab?.id) return false;
   try {
+    const granted = await ensureTabOriginPermission(tab);
+    if (!granted) return false;
     const [res] = await chrome.scripting.executeScript({
       target: { tabId: tab.id },
       func: insertTextIntoFocusedElement,
