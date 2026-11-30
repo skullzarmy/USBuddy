@@ -155,44 +155,65 @@ export function Sidebar() {
                     </span>
                 </div>
                 <RamBadge />
-                <div className="flex items-center justify-between gap-2 pt-1 text-xs text-dim">
-                    <span>KV cache</span>
-                    <div className="inline-flex rounded-md border border-line-soft bg-bg p-0.5 font-mono text-[11px]">
-                        {(["f16", "q8_0", "q4_0"] as const).map((kv) => (
-                            <button
-                                key={kv}
-                                type="button"
-                                onClick={() => void setKvCacheType(kv)}
-                                className={`rounded px-2 py-0.5 transition-colors ${
-                                    kvCacheType === kv
-                                        ? "bg-accent text-bg font-semibold"
-                                        : "text-mute hover:text-fg"
-                                }`}
-                                title={
-                                    kv === "f16"
-                                        ? "Full F16 KV cache precision"
-                                        : kv === "q8_0"
-                                          ? "8-bit KV cache (~45% less context RAM, unlocks 16k+ ctx on 16 GB)"
-                                          : "4-bit KV cache (~70% less context RAM)"
-                                }
-                            >
-                                {kv.toUpperCase()}
-                            </button>
-                        ))}
+                <details className="pt-1">
+                    <summary className="cursor-pointer select-none text-[11px] font-medium text-mute hover:text-fg">
+                        Advanced tuning
+                    </summary>
+                    <div className="mt-2 flex flex-col gap-2.5 rounded-lg border border-line-soft bg-bg/60 p-2.5">
+                        <div className="flex flex-col gap-1 text-xs text-dim">
+                            <span title="Controls how tightly conversation memory is compressed in RAM">
+                                Context memory
+                            </span>
+                            <div className="grid grid-cols-3 rounded-md border border-line-soft bg-bg p-0.5 text-[11px]">
+                                {(
+                                    [
+                                        {
+                                            id: "f16",
+                                            label: "Full",
+                                            tip: "Full precision (F16). Best fidelity, uses the most RAM.",
+                                        },
+                                        {
+                                            id: "q8_0",
+                                            label: "Balanced",
+                                            tip: "Compressed context (Q8_0). Uses ~45% less context RAM — great for 16 GB laptops.",
+                                        },
+                                        {
+                                            id: "q4_0",
+                                            label: "Max fit",
+                                            tip: "Heavy compression (Q4_0). Uses ~70% less context RAM for very long chats.",
+                                        },
+                                    ] as const
+                                ).map((opt) => (
+                                    <button
+                                        key={opt.id}
+                                        type="button"
+                                        onClick={() => void setKvCacheType(opt.id)}
+                                        className={`rounded px-1.5 py-1 transition-colors ${
+                                            kvCacheType === opt.id
+                                                ? "bg-accent font-semibold text-bg"
+                                                : "text-mute hover:text-fg"
+                                        }`}
+                                        title={opt.tip}
+                                    >
+                                        {opt.label}
+                                    </button>
+                                ))}
+                            </div>
+                        </div>
+                        <label className="flex cursor-pointer items-center justify-between gap-2 text-xs text-dim">
+                            <span title="Pairs a tiny helper model on the stick to speed up replies when extra RAM is free (speculative decoding)">
+                                Speed boost (draft helper)
+                            </span>
+                            <Switch
+                                checked={speculativeDecoding}
+                                onCheckedChange={(v) => void setSpeculativeDecoding(v)}
+                            />
+                        </label>
+                        {prefsChangedSinceLaunch && llamaRunning && (
+                            <p className="text-[11px] text-warn">Stop &amp; relaunch model to apply changes.</p>
+                        )}
                     </div>
-                </div>
-                <label className="flex cursor-pointer items-center justify-between pt-0.5 text-xs text-dim">
-                    <span title="Use a smaller draft model (-md) when installed and within combined RAM headroom">
-                        Speculative decoding
-                    </span>
-                    <Switch
-                        checked={speculativeDecoding}
-                        onCheckedChange={(v) => void setSpeculativeDecoding(v)}
-                    />
-                </label>
-                {prefsChangedSinceLaunch && llamaRunning && (
-                    <p className="text-[11px] text-warn">Stop &amp; relaunch model to apply engine changes.</p>
-                )}
+                </details>
             </div>
 
             {/* launch / stop */}
