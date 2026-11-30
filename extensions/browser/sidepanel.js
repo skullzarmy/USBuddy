@@ -2,12 +2,15 @@
 // bearer-token authenticated against the USBuddy Developer Bridge.
 
 const DEFAULT_BASE_URL = "http://127.0.0.1:8765/v1";
-const MAX_PAGE_CHARS = 16000;
+// ~2,000 tokens — fast local prompt evaluation and fits cleanly inside a
+// standard 4,096-token chat context without triggering a bridge cold reload.
+const MAX_PAGE_CHARS = 8000;
 
 const state = {
   baseUrl: DEFAULT_BASE_URL,
   token: "",
-  model: "",
+  model: "", // "" = Auto (reuse active chat model immediately)
+  activeModel: null,
   models: [],
   pageContext: null, // { title, url, selection, text }
   messages: [], // { role: "user" | "assistant", content: string }
@@ -81,7 +84,10 @@ async function refreshModels() {
       return false;
     }
     const data = await r.json();
-    const ids = (data.data || []).map((m) => m.id).filter(Boolean);
+    const list = data.data || [];
+    const ids = list.map((m) => m.id).filter(Boolean);
+    const activeEntry = list.find((m) => m.active === true);
+    state.activeModel = activeEntry?.id || null;
     state.models = ids;
     el.selectModel.innerHTML = "";
     if (ids.length === 0) {
@@ -92,18 +98,30 @@ async function refreshModels() {
       setStatus("Connected · no models on stick", "warn");
       return true;
     }
+
+    const autoOpt = document.createElement("option");
+    autoOpt.value = "";
+    autoOpt.textContent = state.activeModel
+      ? `Auto (active: ${state.activeModel})`
+      : "Auto (use active chat model)";
+    el.selectModel.appendChild(autoOpt);
+
     for (const id of ids) {
       const opt = document.createElement("option");
       opt.value = id;
-      opt.textContent = id;
+      opt.textContent = id === state.activeModel ? `${id} (running)` : id;
       el.selectModel.appendChild(opt);
     }
-    if (!state.model || !ids.includes(state.model)) {
-      state.model = ids[0];
-      await chrome.storage.local.set({ model: state.model });
+    if (state.model && !ids.includes(state.model)) {
+      state.model = "";
+      await chrome.storage.local.set({ model: "" });
     }
     el.selectModel.value = state.model;
-    setStatus(`Connected · ${state.model}`, "connected");
+    if (state.activeModel) {
+      setStatus(`Ready · ${state.activeModel} (warm)`, "connected");
+    } else {
+      setStatus("Connected · standby (starts on send)", "connected");
+    }
     return true;
   } catch {
     setStatus("USBuddy stick not connected", "disconnected");
@@ -537,7 +555,9 @@ async function sendPrompt(promptText) {
   state.controller = controller;
   el.btnSend.classList.add("hidden");
   el.btnStop.classList.remove("hidden");
-  el.statusNote.textContent = "Generating locally…";
+  el.statusNote.textContent = state.activeModel
+    ? "Generating locally…"
+    : "Loading model on stick (first load takes 10–30s)…";
 
   try {
     const resp = await fetch(`${state.baseUrl}/chat/completions`, {
@@ -547,7 +567,7 @@ async function sendPrompt(promptText) {
         Authorization: `Bearer ${state.token}`,
       },
       body: JSON.stringify({
-        model: state.model || "local",
+        model: state.model || "auto",
         messages: buildPayloadMessages(),
         stream: true,
       }),
@@ -590,6 +610,9 @@ async function sendPrompt(promptText) {
       }
     }
     el.statusNote.textContent = "Local only · no cloud";
+    if (!state.activeModel) {
+      void refreshModels();
+    }
   } catch (err) {
     if (err.name === "AbortError") {
       el.statusNote.textContent = "Stopped.";

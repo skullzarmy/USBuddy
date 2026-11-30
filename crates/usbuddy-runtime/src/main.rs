@@ -1,4 +1,5 @@
 use std::{
+    collections::HashMap,
     io::{BufRead, BufReader},
     net::SocketAddr,
     path::PathBuf,
@@ -199,6 +200,10 @@ struct RuntimeState {
     gpu_backend: Arc<Mutex<GpuBackend>>,
     /// Ephemeral in-RAM document store for zero-footprint session RAG.
     session_docs: Arc<Mutex<SessionDocStore>>,
+    /// Session-scoped cache of `(file_len, mtime_secs)` for files already
+    /// SHA256-verified against `catalog.json` during this runtime process,
+    /// avoiding a 30-second 5 GB USB re-hash on idle wake or context reload.
+    verified_hashes: Arc<Mutex<HashMap<PathBuf, (u64, u64)>>>,
 }
 
 /// Everything needed to (re)start llama-server for a given model.
@@ -442,6 +447,7 @@ fn load_state_with_llama_port(
         drive_speed,
         gpu_backend: Arc::new(Mutex::new(GpuBackend::Unknown)),
         session_docs: Arc::new(Mutex::new(SessionDocStore::new())),
+        verified_hashes: Arc::new(Mutex::new(HashMap::new())),
     })
 }
 
@@ -798,7 +804,47 @@ async fn api_launch(
     }))
 }
 
-/// Spawns llama-server for `params` and blocks until it is actually serving.
+/// Verifies `path` against `expected_sha` once per `(len, mtime)` in this
+/// runtime session so cold launches always verify integrity while wakes and
+/// swaps don't stall for 30+ seconds re-hashing 5 GB over USB.
+async fn verify_catalog_file_cached(
+    state: &RuntimeState,
+    path: &PathBuf,
+    expected_sha: &str,
+    label: &str,
+) -> Result<(), AppError> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| AppError::bad_request(format!("cannot stat '{label}': {e}")))?;
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let fingerprint = (meta.len(), mtime_secs);
+
+    if let Ok(cache) = state.verified_hashes.lock()
+        && cache.get(path) == Some(&fingerprint)
+    {
+        return Ok(());
+    }
+
+    let check_path = path.clone();
+    let sha = expected_sha.to_string();
+    let valid = tokio::task::spawn_blocking(move || verify_file_hash(&check_path, &sha))
+        .await
+        .map_err(|e| AppError::internal(format!("hash verification task failed: {e}")))?
+        .map_err(|e| AppError::bad_request(format!("integrity check failed for '{label}': {e}")))?;
+    if !valid {
+        return Err(AppError::bad_request(format!(
+            "'{label}' failed SHA256 verification against catalog.json — refusing to load"
+        )));
+    }
+    if let Ok(mut cache) = state.verified_hashes.lock() {
+        cache.insert(path.clone(), fingerprint);
+    }
+    Ok(())
+}
 ///
 /// Re-runs the RAM-fit gate on every (re)start — available memory on the
 /// host may have shifted since the original launch, and Red still refuses
@@ -814,23 +860,16 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
             .find(|m| m.id == params.model_id || m.aliases.iter().any(|a| a == &params.model_id))
     });
 
-    // Verify catalog model SHA256 integrity on every launch (catalog is the
-    // trust root — run on a blocking thread so Tokio workers stay responsive).
+    // Verify catalog model SHA256 integrity (cached per (size, mtime) in this
+    // runtime session so wakes/swaps don't stall re-hashing 5 GB over USB).
     if let Some(entry) = catalog_entry {
-        let model_path = params.model_path.clone();
-        let expected_sha = entry.sha256.clone();
-        let display_name = entry.display_name.clone();
-        let valid =
-            tokio::task::spawn_blocking(move || verify_file_hash(&model_path, &expected_sha))
-                .await
-                .map_err(|e| AppError::internal(format!("hash verification task failed: {e}")))?
-                .map_err(|e| AppError::bad_request(format!("model integrity check failed: {e}")))?;
-        if !valid {
-            return Err(AppError::bad_request(format!(
-                "model '{}' failed SHA256 verification against catalog.json — refusing to load",
-                display_name
-            )));
-        }
+        verify_catalog_file_cached(
+            state,
+            &params.model_path,
+            &entry.sha256,
+            &entry.display_name,
+        )
+        .await?;
     }
 
     // Verify optional mmproj vision sidecar integrity on launch if present.
@@ -841,23 +880,7 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
     {
         let candidate = state.layout.models_dir().join(&mm.file_name);
         if candidate.exists() {
-            let mm_check_path = candidate.clone();
-            let mm_sha = mm.sha256.clone();
-            let valid =
-                tokio::task::spawn_blocking(move || verify_file_hash(&mm_check_path, &mm_sha))
-                    .await
-                    .map_err(|e| AppError::internal(format!("mmproj hash task failed: {e}")))?
-                    .map_err(|e| {
-                        AppError::bad_request(format!(
-                            "vision projector integrity check failed: {e}"
-                        ))
-                    })?;
-            if !valid {
-                return Err(AppError::bad_request(format!(
-                    "vision projector '{}' failed SHA256 verification",
-                    mm.file_name
-                )));
-            }
+            verify_catalog_file_cached(state, &candidate, &mm.sha256, &mm.file_name).await?;
             mmproj_bytes = std::fs::metadata(&candidate)
                 .map(|m| m.len())
                 .unwrap_or(mm.size_bytes);
@@ -1789,31 +1812,50 @@ async fn ensure_bridge_model(
         .map_err(|_| AppError::internal("last-launch mutex poisoned"))?
         .clone();
 
-    let resolved = requested
+    let normalized_req = requested
         .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .and_then(|m| resolve_bridge_model(state, m, ctx_tokens));
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"));
+
+    // Fast path: caller asked for "auto" / omitted model and a model is
+    // already alive (e.g. launched from the chat UI) — reuse it immediately
+    // with zero reload or re-hash latency.
+    if normalized_req.is_none()
+        && running
+        && let Some(prev) = loaded.as_ref()
+    {
+        return Ok(prev.model_id.clone());
+    }
+
+    let resolved = normalized_req.and_then(|m| resolve_bridge_model(state, m, ctx_tokens));
 
     let params = match resolved {
         Some(p) => p,
         // Unrecognized or absent model name. If we already have something
         // loaded (or idle-unloaded but remembered), serve that instead of
-        // failing a request we can obviously satisfy — clients hardcode and
-        // mangle model names, and a working completion beats a 400.
+        // failing a request we can obviously satisfy. If nothing has ever been
+        // launched yet and caller asked for "auto"/empty, start the first
+        // installed model on the stick automatically.
         None => match loaded.clone() {
             Some(prev) => prev,
             None => {
                 let ids = bridge_model_ids(state);
-                let available = if ids.is_empty() {
-                    "none — this drive has no models installed".to_string()
+                if normalized_req.is_none()
+                    && let Some(first_id) = ids.first()
+                    && let Some(auto_params) = resolve_bridge_model(state, first_id, ctx_tokens)
+                {
+                    auto_params
                 } else {
-                    ids.join(", ")
-                };
-                return Err(AppError::bad_request(format!(
-                    "model '{}' is not on this drive. Available: {available}",
-                    requested.unwrap_or("").trim()
-                ))
-                .with_openai_type("invalid_request_error"));
+                    let available = if ids.is_empty() {
+                        "none — this drive has no models installed".to_string()
+                    } else {
+                        ids.join(", ")
+                    };
+                    return Err(AppError::bad_request(format!(
+                        "model '{}' is not on this drive. Available: {available}",
+                        requested.unwrap_or("").trim()
+                    ))
+                    .with_openai_type("invalid_request_error"));
+                }
             }
         },
     };
@@ -1858,17 +1900,39 @@ async fn v1_models(
 ) -> Result<Json<OpenAiModelList>, AppError> {
     bridge_guard(&state, &headers)?;
     let created = now_epoch_secs();
-    Ok(Json(OpenAiModelList {
-        object: "list",
-        data: bridge_model_ids(&state)
-            .into_iter()
-            .map(|id| OpenAiModel {
+    let running = state
+        .llama_process
+        .lock()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    let active_id = if running {
+        state
+            .last_launch
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|p| p.model_id.clone()))
+    } else {
+        None
+    };
+
+    let mut data: Vec<OpenAiModel> = bridge_model_ids(&state)
+        .into_iter()
+        .map(|id| {
+            let is_active = active_id.as_deref() == Some(id.as_str());
+            OpenAiModel {
                 id,
                 object: "model",
                 created,
                 owned_by: "usbuddy",
-            })
-            .collect(),
+                active: if is_active { Some(true) } else { None },
+            }
+        })
+        .collect();
+    data.sort_by_key(|m| !m.active.unwrap_or(false));
+
+    Ok(Json(OpenAiModelList {
+        object: "list",
+        data,
     }))
 }
 
@@ -2398,6 +2462,8 @@ struct OpenAiModel {
     object: &'static str,
     created: u64,
     owned_by: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
