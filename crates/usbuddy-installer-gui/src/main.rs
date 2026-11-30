@@ -647,6 +647,15 @@ impl App {
             self.log("[error] pick a drive first");
             return;
         };
+        // If the drive is already initialised, never clobber current.json with
+        // an empty version directory — perform a safe shadow-tree runtime update
+        // (cloning existing engines, copying the new runtime, and keeping the
+        // previous version for rollback).
+        if layout.is_initialized() {
+            self.action_install_runtime_host();
+            self.refresh_engine_status();
+            return;
+        }
         let version = self.init_version.trim().to_string();
         if Version::parse(&version).is_err() {
             self.log(format!("[error] init: '{version}' is not valid semver"));
@@ -655,6 +664,7 @@ impl App {
         match layout.initialize_structure(&version) {
             Ok(()) => {
                 self.log(format!("✓ Drive initialised at version {version}"));
+                self.action_install_runtime_host();
                 self.refresh_engine_status();
             }
             Err(error) => self.log(format!("[error] init: {error}")),
@@ -2040,18 +2050,38 @@ impl App {
                 ui.label(status_text);
             });
 
+            let initialized = self.layout().is_some_and(|l| l.is_initialized());
+            let active_ver = self
+                .layout()
+                .and_then(|l| l.read_current().ok())
+                .map(|c| c.active);
+            let target_ver = compiled_version();
+            let (init_label, init_tip) = if initialized {
+                if active_ver.as_deref() != Some(target_ver) {
+                    (
+                        format!("Update drive to {target_ver}"),
+                        "Stages the new runtime version, clones existing engines, updates launchers, and atomically flips current.json (previous version kept for rollback).",
+                    )
+                } else {
+                    (
+                        format!("Refresh runtime ({target_ver})"),
+                        "Re-copies the local runtime binary and launcher scripts into the active version tree.",
+                    )
+                }
+            } else {
+                (
+                    "Initialise drive".to_string(),
+                    "Creates the shadow-tree layout, current.json, models/, .usbuddy/, and installs the local runtime.",
+                )
+            };
+
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label("Init version:");
-                ui.add(egui::TextEdit::singleline(&mut self.init_version).desired_width(80.0));
-                if ui
-                    .button("Initialise drive")
-                    .on_hover_text(
-                        "Creates the shadow-tree layout, current.json, models/, .usbuddy/ — \
-                     non-destructive to existing files outside this scope.",
-                    )
-                    .clicked()
-                {
+                if !initialized {
+                    ui.label("Init version:");
+                    ui.add(egui::TextEdit::singleline(&mut self.init_version).desired_width(80.0));
+                }
+                if ui.button(init_label).on_hover_text(init_tip).clicked() {
                     self.action_init();
                 }
                 ui.separator();
