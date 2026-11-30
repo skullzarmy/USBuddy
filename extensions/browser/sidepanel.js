@@ -111,26 +111,174 @@ async function refreshModels() {
   }
 }
 
-// Runs inside the active tab ONLY when the user explicitly clicks Read tab.
+// Lightweight, zero-clone, single-pass DOM-to-Markdown extractor built for
+// local LLM context (Readability/Defuddle-style main-content targeting +
+// clean Markdown output for headings, lists, code blocks, tables, and links).
+// Runs inside the active tab ONLY when the user clicks Read current tab.
 function extractActiveTabContent(maxChars) {
+  const SKIP_TAGS = new Set([
+    "SCRIPT",
+    "STYLE",
+    "NOSCRIPT",
+    "SVG",
+    "CANVAS",
+    "IFRAME",
+    "TEMPLATE",
+    "NAV",
+    "FOOTER",
+    "ASIDE",
+    "FORM",
+    "BUTTON",
+    "INPUT",
+    "SELECT",
+    "TEXTAREA",
+    "DIALOG",
+  ]);
+  const NOISE_RE =
+    /\b(cookie|consent|banner|sidebar|breadcrumb|pagination|share|social|comment|footer|navbar|menu|modal|popup|advert|promo|subscribe|newsletter)\b/i;
+
+  function isSkipped(el) {
+    if (SKIP_TAGS.has(el.tagName)) return true;
+    if (el.hidden || el.getAttribute("aria-hidden") === "true") return true;
+    if (el.getAttribute("role") === "navigation" || el.getAttribute("role") === "banner") {
+      return true;
+    }
+    if (el.tagName !== "BODY" && el.tagName !== "MAIN" && el.tagName !== "ARTICLE") {
+      const idClass = `${el.id || ""} ${typeof el.className === "string" ? el.className : ""}`;
+      if (idClass.length > 1 && NOISE_RE.test(idClass)) return true;
+    }
+    return false;
+  }
+
+  // Pick the highest-signal content container without cloning the DOM.
+  function pickRoot() {
+    const direct = document.querySelector("article, main, [role='main']");
+    if (direct && (direct.textContent || "").trim().length > 200) return direct;
+    let best = document.body;
+    let bestScore = 0;
+    for (const candidate of document.querySelectorAll("section, div")) {
+      if (isSkipped(candidate)) continue;
+      const pCount = candidate.querySelectorAll(":scope > p, :scope > h2, :scope > pre").length;
+      if (pCount < 2) continue;
+      const len = (candidate.textContent || "").trim().length;
+      const score = pCount * 100 + Math.min(len, 20000);
+      if (score > bestScore) {
+        bestScore = score;
+        best = candidate;
+      }
+    }
+    return best || document.body;
+  }
+
+  const chunks = [];
+  let charCount = 0;
+
+  function push(str) {
+    if (!str || charCount >= maxChars) return;
+    const remaining = maxChars - charCount;
+    const piece = str.length > remaining ? str.slice(0, remaining) : str;
+    chunks.push(piece);
+    charCount += piece.length;
+  }
+
+  function renderTable(table) {
+    const rows = Array.from(table.querySelectorAll("tr")).slice(0, 40);
+    if (rows.length === 0) return;
+    push("\n\n");
+    rows.forEach((tr, rIdx) => {
+      const cells = Array.from(tr.querySelectorAll("th, td")).map((c) =>
+        (c.textContent || "").replace(/\s+/g, " ").trim().replace(/\|/g, "\\|")
+      );
+      if (cells.length === 0) return;
+      push(`| ${cells.join(" | ")} |\n`);
+      if (rIdx === 0) {
+        push(`| ${cells.map(() => "---").join(" | ")} |\n`);
+      }
+    });
+    push("\n");
+  }
+
+  function walk(node) {
+    if (charCount >= maxChars) return;
+    if (node.nodeType === Node.TEXT_NODE) {
+      const t = (node.nodeValue || "").replace(/\s+/g, " ");
+      if (t.trim()) push(t);
+      return;
+    }
+    if (node.nodeType !== Node.ELEMENT_NODE) return;
+    if (isSkipped(node)) return;
+
+    const tag = node.tagName;
+    if (/^H[1-6]$/.test(tag)) {
+      const level = Number(tag[1]);
+      const heading = (node.textContent || "").replace(/\s+/g, " ").trim();
+      if (heading) push(`\n\n${"#".repeat(level)} ${heading}\n\n`);
+      return;
+    }
+    if (tag === "PRE") {
+      const code = (node.textContent || "").trim();
+      if (code) push(`\n\n\`\`\`\n${code}\n\`\`\`\n\n`);
+      return;
+    }
+    if (tag === "CODE") {
+      const code = (node.textContent || "").trim();
+      if (code) push(`\`${code}\``);
+      return;
+    }
+    if (tag === "TABLE") {
+      renderTable(node);
+      return;
+    }
+    if (tag === "LI") {
+      push("\n- ");
+      for (const child of node.childNodes) walk(child);
+      return;
+    }
+    if (tag === "BLOCKQUOTE") {
+      const quote = (node.textContent || "").replace(/\s+/g, " ").trim();
+      if (quote) push(`\n\n> ${quote}\n\n`);
+      return;
+    }
+    if (tag === "A") {
+      const label = (node.textContent || "").replace(/\s+/g, " ").trim();
+      const href = node.getAttribute("href") || "";
+      if (!label) return;
+      if (href && /^https?:\/\//i.test(href) && href.length < 160) {
+        push(`[${label}](${href})`);
+      } else {
+        push(label);
+      }
+      return;
+    }
+    if (tag === "IMG") {
+      const alt = (node.getAttribute("alt") || "").trim();
+      if (alt.length > 3) push(` [Image: ${alt}] `);
+      return;
+    }
+    if (tag === "BR") {
+      push("\n");
+      return;
+    }
+
+    const isBlock =
+      tag === "P" || tag === "DIV" || tag === "SECTION" || tag === "ARTICLE" || tag === "UL" || tag === "OL";
+    if (isBlock) push("\n");
+    for (const child of node.childNodes) walk(child);
+    if (isBlock) push("\n");
+  }
+
   const title = document.title || "";
   const url = location.href || "";
   const selection = (window.getSelection?.()?.toString() || "").trim();
+  const root = pickRoot();
+  if (root) walk(root);
 
-  const root =
-    document.querySelector("main, article, [role='main']") || document.body;
-  const clone = root ? root.cloneNode(true) : null;
-  if (clone) {
-    for (const bad of clone.querySelectorAll(
-      "script, style, noscript, svg, nav, footer, aside, iframe"
-    )) {
-      bad.remove();
-    }
-  }
-  const rawText = (clone?.innerText || document.body?.innerText || "")
+  const text = chunks
+    .join("")
+    .replace(/[ \t]+\n/g, "\n")
     .replace(/\n{3,}/g, "\n\n")
     .trim();
-  const text = rawText.slice(0, maxChars);
+
   return { title, url, selection: selection.slice(0, 4000), text };
 }
 
