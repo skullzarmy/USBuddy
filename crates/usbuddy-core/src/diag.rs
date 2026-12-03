@@ -5,13 +5,16 @@
 
 use std::{
     fs::File,
-    io::Read,
+    io::{Read, Write},
     path::{Path, PathBuf},
     time::Instant,
 };
 
 use serde::{Deserialize, Serialize};
+use sysinfo::{DiskKind, Disks};
 use walkdir::WalkDir;
+
+use crate::ram::MemorySnapshot;
 
 /// Maximum bytes sampled during a sequential read probe (8 MiB).
 const MAX_PROBE_BYTES: usize = 8 * 1024 * 1024;
@@ -161,6 +164,301 @@ fn pick_probe_file(drive_root: &Path) -> Option<PathBuf> {
     best.map(|(_, p)| p)
 }
 
+/// Maximum concurrent downloads we ever run, even on fast NVMe + fast hosts.
+/// Beyond 4 concurrent streams, CDN per-host throttling and dirty-page
+/// writeback contention typically reduce aggregate throughput.
+pub const MAX_DOWNLOAD_CONCURRENCY: usize = 4;
+
+/// Size of the installer-only synchronous write probe (2 MiB).
+const WRITE_PROBE_BYTES: usize = 2 * 1024 * 1024;
+
+#[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum StorageKind {
+    Hdd,
+    RemovableSlow,
+    RemovableUsb3,
+    FastSsd,
+    Unknown,
+}
+
+impl StorageKind {
+    pub fn label(self) -> &'static str {
+        match self {
+            Self::Hdd => "HDD",
+            Self::RemovableSlow => "Slow USB / SD flash",
+            Self::RemovableUsb3 => "USB 3.0 removable",
+            Self::FastSsd => "Fast SSD / NVMe",
+            Self::Unknown => "Unknown storage",
+        }
+    }
+}
+
+#[derive(Debug, Clone, Serialize, Deserialize)]
+pub struct StorageProfile {
+    pub kind: StorageKind,
+    pub is_removable: bool,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub file_system: Option<String>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub available_bytes: Option<u64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub write_mb_per_sec: Option<f64>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    pub read_mb_per_sec: Option<f64>,
+    pub recommended_concurrency: usize,
+    pub reason: String,
+    /// True when the filesystem has a 4 GiB per-file limit (FAT32 / MS-DOS).
+    pub has_4gb_file_limit: bool,
+}
+
+impl StorageProfile {
+    pub fn summary_badge(&self) -> String {
+        let speed = match (self.write_mb_per_sec, self.read_mb_per_sec) {
+            (Some(w), _) => format!(" · {w:.0} MB/s write"),
+            (None, Some(r)) => format!(" · {r:.0} MB/s read"),
+            (None, None) => String::new(),
+        };
+        let fs = self
+            .file_system
+            .as_deref()
+            .filter(|s| !s.is_empty())
+            .map(|s| format!(" · {s}"))
+            .unwrap_or_default();
+        format!("{}{speed}{fs}", self.kind.label())
+    }
+}
+
+/// Pure policy function computing safe parallel download concurrency from
+/// storage hardware kind, measured write/read throughput, host RAM, and CPU
+/// thread count.
+#[allow(clippy::too_many_arguments)]
+pub fn compute_download_concurrency(
+    disk_kind: DiskKind,
+    is_removable: bool,
+    write_mb_per_sec: Option<f64>,
+    read_mb_per_sec: Option<f64>,
+    file_system: Option<&str>,
+    host_mem: MemorySnapshot,
+    cpu_threads: usize,
+) -> (StorageKind, usize, String) {
+    const GIB: u64 = 1_073_741_824;
+
+    let (kind, mut streams, mut reason) = if disk_kind == DiskKind::HDD {
+        (
+            StorageKind::Hdd,
+            1,
+            "Spinning HDD detected — 1 stream avoids head-seek thrashing".to_string(),
+        )
+    } else if let Some(w) = write_mb_per_sec {
+        if w < 25.0 {
+            let k = if is_removable {
+                StorageKind::RemovableSlow
+            } else {
+                StorageKind::Unknown
+            };
+            (
+                k,
+                1,
+                format!(
+                    "Slow sustained write ({w:.0} MB/s) — 1 stream avoids flash write thrashing"
+                ),
+            )
+        } else if w < 120.0 {
+            let k = if is_removable {
+                StorageKind::RemovableUsb3
+            } else {
+                StorageKind::FastSsd
+            };
+            (
+                k,
+                2,
+                format!("Moderate write speed ({w:.0} MB/s) — 2 parallel streams"),
+            )
+        } else if w < 300.0 {
+            (
+                StorageKind::FastSsd,
+                3,
+                format!("Fast write speed ({w:.0} MB/s) — 3 parallel streams"),
+            )
+        } else {
+            (
+                StorageKind::FastSsd,
+                4,
+                format!("High-speed SSD/NVMe ({w:.0} MB/s write) — 4 parallel streams"),
+            )
+        }
+    } else if let Some(r) = read_mb_per_sec {
+        if r < 45.0 {
+            (
+                if is_removable {
+                    StorageKind::RemovableSlow
+                } else {
+                    StorageKind::Unknown
+                },
+                1,
+                format!("Slow drive link ({r:.0} MB/s read) — 1 stream"),
+            )
+        } else if r < 250.0 {
+            (
+                if is_removable {
+                    StorageKind::RemovableUsb3
+                } else {
+                    StorageKind::FastSsd
+                },
+                2,
+                format!("USB 3.0-class link ({r:.0} MB/s read) — 2 parallel streams"),
+            )
+        } else {
+            (
+                StorageKind::FastSsd,
+                3,
+                format!("Fast link ({r:.0} MB/s read) — 3 parallel streams"),
+            )
+        }
+    } else if disk_kind == DiskKind::SSD && !is_removable {
+        (
+            StorageKind::FastSsd,
+            3,
+            "Internal SSD detected — 3 parallel streams".to_string(),
+        )
+    } else if is_removable {
+        (
+            StorageKind::RemovableSlow,
+            1,
+            "Removable drive with unmeasured write speed — defaulting safely to 1 stream"
+                .to_string(),
+        )
+    } else {
+        (
+            StorageKind::Unknown,
+            2,
+            "Storage speed unmeasured — defaulting to 2 parallel streams".to_string(),
+        )
+    };
+
+    // Host capability caps: don't starve low-RAM SBCs or 1–2 core hosts with
+    // concurrent TLS + SHA256 + dirty writeback buffers.
+    let mut host_cap = MAX_DOWNLOAD_CONCURRENCY;
+    let mut cap_note: Option<&str> = None;
+    if cpu_threads <= 2 || (host_mem.total_bytes > 0 && host_mem.total_bytes < 4 * GIB) {
+        host_cap = 1;
+        cap_note = Some("capped by host CPU/RAM");
+    } else if host_mem.total_bytes > 0 && host_mem.total_bytes < 8 * GIB {
+        host_cap = 2;
+        cap_note = Some("capped for <8 GiB host RAM");
+    }
+
+    if streams > host_cap {
+        streams = host_cap;
+        if let Some(note) = cap_note {
+            reason.push_str(&format!(" ({note})"));
+        }
+    }
+
+    if let Some(fs) = file_system
+        && is_fat32_fs(fs)
+    {
+        reason.push_str(" · FAT32 has a 4 GiB per-file limit");
+    }
+
+    (kind, streams.clamp(1, MAX_DOWNLOAD_CONCURRENCY), reason)
+}
+
+fn is_fat32_fs(fs: &str) -> bool {
+    let lower = fs.to_ascii_lowercase();
+    matches!(lower.as_str(), "msdos" | "vfat" | "fat32" | "fat")
+}
+
+/// Installer-only storage probe: inspects OS mount metadata (`DiskKind`,
+/// removable flag, filesystem, free space) and runs a tiny 2 MiB synchronous
+/// `NamedTempFile` write+fsync probe (cleaned up immediately) to measure real
+/// sustained write speed on the target drive and choose safe download
+/// concurrency.
+///
+/// NOTE: Never call this from `usbuddy-runtime` (which enforces zero-footprint
+/// read-only probing via [`probe_drive_read_speed`]).
+pub fn probe_storage_profile(drive_root: &Path, host_mem: MemorySnapshot) -> StorageProfile {
+    let canonical = drive_root
+        .canonicalize()
+        .unwrap_or_else(|_| drive_root.to_path_buf());
+
+    let disks = Disks::new_with_refreshed_list();
+    let matched_disk = disks
+        .list()
+        .iter()
+        .filter(|d| canonical.starts_with(d.mount_point()))
+        .max_by_key(|d| d.mount_point().as_os_str().len());
+
+    let (disk_kind, is_removable, file_system, available_bytes) = match matched_disk {
+        Some(d) => (
+            d.kind(),
+            d.is_removable(),
+            Some(d.file_system().to_string_lossy().to_string()),
+            Some(d.available_space()),
+        ),
+        None => (DiskKind::Unknown(-1), false, None, None),
+    };
+
+    let write_mb_per_sec = probe_drive_write_speed(&canonical);
+    let read_mb_per_sec = if write_mb_per_sec.is_none() {
+        probe_drive_read_speed(&canonical).mb_per_sec
+    } else {
+        None
+    };
+
+    let cpu_threads = std::thread::available_parallelism()
+        .map(|n| n.get())
+        .unwrap_or(4);
+    let (kind, recommended_concurrency, reason) = compute_download_concurrency(
+        disk_kind,
+        is_removable,
+        write_mb_per_sec,
+        read_mb_per_sec,
+        file_system.as_deref(),
+        host_mem,
+        cpu_threads,
+    );
+    let has_4gb_file_limit = file_system.as_deref().is_some_and(is_fat32_fs);
+
+    StorageProfile {
+        kind,
+        is_removable,
+        file_system,
+        available_bytes,
+        write_mb_per_sec,
+        read_mb_per_sec,
+        recommended_concurrency,
+        reason,
+        has_4gb_file_limit,
+    }
+}
+
+/// Writes 2 MiB to a temporary file inside `drive_root`, flushes to physical
+/// media (`sync_all`), measures sustained MB/s, and deletes the temp file.
+fn probe_drive_write_speed(drive_root: &Path) -> Option<f64> {
+    if !drive_root.is_dir() {
+        return None;
+    }
+    let mut tmp = tempfile::NamedTempFile::new_in(drive_root).ok()?;
+    disable_os_read_cache(tmp.as_file());
+    let chunk = vec![0xA5u8; CHUNK_SIZE];
+    let start = Instant::now();
+    let mut written = 0usize;
+    while written < WRITE_PROBE_BYTES {
+        tmp.write_all(&chunk).ok()?;
+        written += chunk.len();
+    }
+    tmp.as_file().sync_all().ok()?;
+    let elapsed = start.elapsed().as_secs_f64();
+    drop(tmp);
+    if elapsed <= 0.0 {
+        return None;
+    }
+    let mb_per_sec = (written as f64 / (1024.0 * 1024.0)) / elapsed;
+    Some((mb_per_sec * 10.0).round() / 10.0)
+}
+
 #[derive(Debug, Clone, Copy, Serialize, Deserialize, PartialEq, Eq)]
 #[serde(rename_all = "snake_case")]
 pub enum GpuBackend {
@@ -269,5 +567,100 @@ mod tests {
             detect_backend_from_llama_log("llm_load_tensors: offloaded 0/33 layers to GPU"),
             Some(GpuBackend::Cpu)
         );
+    }
+
+    #[test]
+    fn computes_safe_download_concurrency_from_storage_and_host() {
+        const GIB: u64 = 1_073_741_824;
+        let laptop = MemorySnapshot {
+            total_bytes: 16 * GIB,
+            available_bytes: 12 * GIB,
+        };
+        let pi4 = MemorySnapshot {
+            total_bytes: 4 * GIB,
+            available_bytes: 3 * GIB,
+        };
+
+        let (kind, n, _) = compute_download_concurrency(
+            DiskKind::HDD,
+            false,
+            Some(140.0),
+            None,
+            Some("ext4"),
+            laptop,
+            8,
+        );
+        assert_eq!(kind, StorageKind::Hdd);
+        assert_eq!(n, 1);
+
+        let (kind, n, _) = compute_download_concurrency(
+            DiskKind::Unknown(-1),
+            true,
+            Some(14.0),
+            None,
+            Some("exfat"),
+            laptop,
+            8,
+        );
+        assert_eq!(kind, StorageKind::RemovableSlow);
+        assert_eq!(n, 1);
+
+        let (kind, n, _) = compute_download_concurrency(
+            DiskKind::Unknown(-1),
+            true,
+            Some(75.0),
+            None,
+            Some("exfat"),
+            laptop,
+            8,
+        );
+        assert_eq!(kind, StorageKind::RemovableUsb3);
+        assert_eq!(n, 2);
+
+        let (kind, n, _) = compute_download_concurrency(
+            DiskKind::SSD,
+            true,
+            Some(650.0),
+            None,
+            Some("apfs"),
+            laptop,
+            8,
+        );
+        assert_eq!(kind, StorageKind::FastSsd);
+        assert_eq!(n, 4);
+
+        let (_, n_pi4, _) = compute_download_concurrency(
+            DiskKind::SSD,
+            true,
+            Some(650.0),
+            None,
+            Some("ext4"),
+            pi4,
+            4,
+        );
+        assert_eq!(n_pi4, 2);
+
+        let (_, n_dual, _) = compute_download_concurrency(
+            DiskKind::SSD,
+            false,
+            Some(650.0),
+            None,
+            Some("ext4"),
+            laptop,
+            2,
+        );
+        assert_eq!(n_dual, 1);
+    }
+
+    #[test]
+    fn probes_storage_profile_on_tempdir() {
+        let dir = tempdir().unwrap();
+        let mem = MemorySnapshot {
+            total_bytes: 16 * 1_073_741_824,
+            available_bytes: 12 * 1_073_741_824,
+        };
+        let profile = probe_storage_profile(dir.path(), mem);
+        assert!(profile.write_mb_per_sec.is_some());
+        assert!((1..=MAX_DOWNLOAD_CONCURRENCY).contains(&profile.recommended_concurrency));
     }
 }

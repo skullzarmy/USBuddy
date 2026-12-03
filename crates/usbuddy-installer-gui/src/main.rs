@@ -13,7 +13,7 @@ use std::{
     path::{Path, PathBuf},
     sync::{
         Arc, Condvar, Mutex,
-        atomic::{AtomicBool, Ordering},
+        atomic::{AtomicBool, AtomicUsize, Ordering},
         mpsc,
     },
     thread,
@@ -26,6 +26,7 @@ use semver::Version;
 use usbuddy_core::{
     catalog::{Catalog, ModelEntry, load_catalog},
     compiled_version,
+    diag::{MAX_DOWNLOAD_CONCURRENCY, StorageProfile, probe_storage_profile},
     download::{
         DownloadControl, DownloadProgress, download_verified_with_progress,
         download_verified_with_progress_controlled,
@@ -144,12 +145,15 @@ impl QueueItem {
     }
 }
 
-/// Shared queue state. Workers wait on `cv` for new items; the UI thread
-/// only ever takes the mutex briefly to read snapshots or push new items.
+/// Shared queue state. A pool of `MAX_DOWNLOAD_CONCURRENCY` workers waits on
+/// `cv` for new items; at most `max_concurrent` items run simultaneously
+/// (automatically tuned to the target drive's measured write capability and
+/// host RAM/CPU, or manually overridden in Settings).
 struct QueueState {
     items: Mutex<VecDeque<QueueItem>>,
     cv: Condvar,
     shutdown: Mutex<bool>,
+    max_concurrent: AtomicUsize,
 }
 
 impl QueueState {
@@ -158,7 +162,20 @@ impl QueueState {
             items: Mutex::new(VecDeque::new()),
             cv: Condvar::new(),
             shutdown: Mutex::new(false),
+            max_concurrent: AtomicUsize::new(1),
         })
+    }
+
+    fn max_concurrent(&self) -> usize {
+        self.max_concurrent
+            .load(Ordering::Relaxed)
+            .clamp(1, MAX_DOWNLOAD_CONCURRENCY)
+    }
+
+    fn set_max_concurrent(&self, n: usize) {
+        self.max_concurrent
+            .store(n.clamp(1, MAX_DOWNLOAD_CONCURRENCY), Ordering::Relaxed);
+        self.cv.notify_all();
     }
 
     fn snapshot(&self) -> Vec<QueueItem> {
@@ -213,11 +230,19 @@ impl QueueState {
         });
     }
 
-    /// Take the next `Pending` item, marking it `Running` and stamping
-    /// `started`. Returns `None` when the queue has no work; the worker
-    /// then waits on the condvar.
+    /// Take the next `Pending` item if fewer than `max_concurrent` items are
+    /// already running, marking it `Running` and stamping `started`. Returns
+    /// `None` when the queue has no work or concurrency is saturated.
     fn take_next(&self) -> Option<QueueItem> {
         let mut items = self.items.lock().unwrap();
+        let limit = self.max_concurrent();
+        let running = items
+            .iter()
+            .filter(|i| matches!(i.status, QueueStatus::Running))
+            .count();
+        if running >= limit {
+            return None;
+        }
         let pos = items
             .iter()
             .position(|i| matches!(i.status, QueueStatus::Pending))?;
@@ -238,32 +263,38 @@ impl QueueState {
     }
 
     fn finish(&self, id: u64, result: std::result::Result<(), String>) {
-        let mut items = self.items.lock().unwrap();
-        if let Some(it) = items.iter_mut().find(|i| i.id == id) {
-            it.finished = Some(Instant::now());
-            it.status = match result {
-                Ok(()) => {
-                    if let Some(total) = it.bytes_total {
-                        it.bytes_done = total;
+        {
+            let mut items = self.items.lock().unwrap();
+            if let Some(it) = items.iter_mut().find(|i| i.id == id) {
+                it.finished = Some(Instant::now());
+                it.status = match result {
+                    Ok(()) => {
+                        if let Some(total) = it.bytes_total {
+                            it.bytes_done = total;
+                        }
+                        QueueStatus::Done
                     }
-                    QueueStatus::Done
-                }
-                Err(e) => QueueStatus::Failed(e),
-            };
+                    Err(e) => QueueStatus::Failed(e),
+                };
+            }
         }
+        self.cv.notify_all();
     }
 
     fn set_canceled(&self, id: u64) {
-        let mut items = self.items.lock().unwrap();
-        if let Some(it) = items.iter_mut().find(|i| i.id == id) {
-            it.finished = Some(Instant::now());
-            it.status = QueueStatus::Canceled;
+        {
+            let mut items = self.items.lock().unwrap();
+            if let Some(it) = items.iter_mut().find(|i| i.id == id) {
+                it.finished = Some(Instant::now());
+                it.status = QueueStatus::Canceled;
+            }
         }
+        self.cv.notify_all();
     }
 }
 
-/// Worker thread body: drains the queue serially. Sleeps on the condvar
-/// when idle. Exits when `shutdown` is set.
+/// Worker thread body: pulls queued downloads up to `state.max_concurrent()`,
+/// sleeps on the condvar when idle or saturated, and exits on `shutdown`.
 fn queue_worker(state: Arc<QueueState>, log_tx: mpsc::Sender<Job>) {
     loop {
         if *state.shutdown.lock().unwrap() {
@@ -576,15 +607,25 @@ impl VoiceRoleFilter {
     }
 }
 
+#[derive(Clone, Copy, PartialEq, Eq)]
+enum ConcurrencyMode {
+    Auto,
+    Manual(usize),
+}
+
 struct App {
     // Inputs
     drive: String,
     init_version: String,
     catalog_url: String,
     license_scope: LicenseScope,
+    concurrency_mode: ConcurrencyMode,
 
     // State
     layout_cache: Option<DriveLayout>,
+    storage_profile: Option<StorageProfile>,
+    probed_drive_root: Option<PathBuf>,
+    storage_probe_rx: Option<mpsc::Receiver<(PathBuf, StorageProfile)>>,
     catalog: Option<Catalog>,
     catalog_source: CatalogSource,
     engines: Vec<EngineStatus>,
@@ -626,13 +667,15 @@ impl App {
         let memory = detect_memory();
         let queue = QueueState::new();
         let (queue_log_tx, queue_log_rx) = mpsc::channel();
-        // Worker outlives `App`; on Drop we flip `shutdown` and notify.
-        // The worker owns the only surviving Sender, so when it exits the
-        // channel closes naturally — no need for `App` to retain one.
-        {
+        // Spawn a bounded pool of download workers; `queue.max_concurrent()`
+        // dynamically governs how many run simultaneously based on the target
+        // drive's detected write speed and host capability.
+        for _ in 0..MAX_DOWNLOAD_CONCURRENCY {
             let state = queue.clone();
-            thread::spawn(move || queue_worker(state, queue_log_tx));
+            let tx = queue_log_tx.clone();
+            thread::spawn(move || queue_worker(state, tx));
         }
+        drop(queue_log_tx);
         let mut me = Self {
             drive: initial_drive
                 .as_ref()
@@ -641,7 +684,11 @@ impl App {
             init_version: compiled_version().into(),
             catalog_url: DEFAULT_CATALOG_URL.into(),
             license_scope: LicenseScope::PermissiveOnly,
+            concurrency_mode: ConcurrencyMode::Auto,
             layout_cache: None,
+            storage_profile: None,
+            probed_drive_root: None,
+            storage_probe_rx: None,
             catalog: None,
             catalog_source: CatalogSource::None,
             engines: Vec::new(),
@@ -706,6 +753,42 @@ impl App {
             self.voice_keywords_input = vp.whistle_keywords.join(", ");
             self.voice_prefs = vp;
         }
+        self.maybe_probe_storage(false);
+    }
+
+    fn apply_concurrency_mode(&self) {
+        let streams = match self.concurrency_mode {
+            ConcurrencyMode::Auto => self
+                .storage_profile
+                .as_ref()
+                .map(|p| p.recommended_concurrency)
+                .unwrap_or(1),
+            ConcurrencyMode::Manual(n) => n.clamp(1, MAX_DOWNLOAD_CONCURRENCY),
+        };
+        self.queue.set_max_concurrent(streams);
+    }
+
+    fn maybe_probe_storage(&mut self, force: bool) {
+        let Some(root) = self.layout_cache.as_ref().map(|l| l.root().to_path_buf()) else {
+            self.storage_profile = None;
+            self.probed_drive_root = None;
+            self.apply_concurrency_mode();
+            return;
+        };
+        if !root.is_dir() {
+            return;
+        }
+        if !force && self.probed_drive_root.as_ref() == Some(&root) {
+            return;
+        }
+        self.probed_drive_root = Some(root.clone());
+        let mem = self.memory;
+        let (tx, rx) = mpsc::channel();
+        self.storage_probe_rx = Some(rx);
+        thread::spawn(move || {
+            let profile = probe_storage_profile(&root, mem);
+            let _ = tx.send((root, profile));
+        });
     }
 
     fn layout(&self) -> Option<&DriveLayout> {
@@ -799,6 +882,26 @@ impl App {
             }
             for job in messages {
                 self.dispatch_job(job);
+            }
+        }
+        if let Some(rx) = self.storage_probe_rx.as_ref() {
+            match rx.try_recv() {
+                Ok((root, profile)) => {
+                    self.storage_probe_rx = None;
+                    if self.probed_drive_root.as_ref() == Some(&root) {
+                        self.log(format!(
+                            "• Storage: {} — {}",
+                            profile.summary_badge(),
+                            profile.reason
+                        ));
+                        self.storage_profile = Some(profile);
+                        self.apply_concurrency_mode();
+                    }
+                }
+                Err(mpsc::TryRecvError::Empty) => {}
+                Err(mpsc::TryRecvError::Disconnected) => {
+                    self.storage_probe_rx = None;
+                }
             }
         }
     }
@@ -953,15 +1056,24 @@ impl App {
         });
     }
 
-    /// Add a model to the download queue. Returns immediately; the
-    /// background worker will pick it up as soon as it finishes whatever
-    /// is currently in flight. Multiple calls in a row enqueue multiple
-    /// models — they download serially.
+    /// Add a model to the download queue. Returns immediately; the background
+    /// worker pool downloads up to `queue.max_concurrent()` items in parallel
+    /// (automatically sized to the target drive's write speed and host RAM/CPU).
     fn action_download(&mut self, entry: ModelEntry) {
         let Some(layout) = self.layout().cloned() else {
             self.log("[error] pick a drive first");
             return;
         };
+        if let Some(profile) = &self.storage_profile
+            && profile.has_4gb_file_limit
+            && entry.size_bytes >= 4_294_967_295
+        {
+            self.log(format!(
+                "[warn] {} is {} — FAT32 drives cannot store files >= 4 GiB. Reformat as exFAT/APFS/ext4 or choose a smaller model.",
+                entry.display_name,
+                format_bytes(entry.size_bytes)
+            ));
+        }
         // Reject duplicate enqueues: if this file is already pending or
         // running we don't want to start a second download for the same
         // bytes.
@@ -1028,40 +1140,6 @@ impl App {
                 };
                 self.log(format!("➕ queued sidecar: {}", mp_item.label));
                 self.queue.push(mp_item);
-            }
-        }
-
-        // If the catalog entry declares a vision projector (`mmproj`) sidecar,
-        // enqueue it too so vision works out of the box without manual copies.
-        if let Some(mm) = &entry.mmproj {
-            let mm_dest = layout.models_dir().join(&mm.file_name);
-            let mm_queued = self.queue.snapshot().into_iter().any(|i| {
-                i.file_name == mm.file_name
-                    && matches!(i.status, QueueStatus::Pending | QueueStatus::Running)
-            });
-            if !mm_dest.exists() && !mm_queued {
-                let mm_id = self.next_queue_id;
-                self.next_queue_id += 1;
-                let mm_item = QueueItem {
-                    id: mm_id,
-                    label: format!(
-                        "{} vision projector ({:.0} MiB)",
-                        entry.display_name,
-                        mm.size_bytes as f64 / (1024.0 * 1024.0)
-                    ),
-                    file_name: mm.file_name.clone(),
-                    url: mm.source.url.clone(),
-                    expected_sha256: mm.sha256.clone(),
-                    dest: mm_dest,
-                    bytes_total: Some(mm.size_bytes),
-                    bytes_done: 0,
-                    status: QueueStatus::Pending,
-                    started: None,
-                    finished: None,
-                    cancel: Arc::new(AtomicBool::new(false)),
-                };
-                self.log(format!("➕ queued: {}", mm_item.label));
-                self.queue.push(mm_item);
             }
         }
     }
@@ -1359,7 +1437,7 @@ impl eframe::App for App {
         // only redraws on user input — background downloads would appear
         // frozen until the user scrolls. Keep frames coming while any
         // blocking job OR queued download is in flight.
-        if self.job_running || self.queue.has_active_work() {
+        if self.job_running || self.queue.has_active_work() || self.storage_probe_rx.is_some() {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(150));
         }
@@ -2558,10 +2636,42 @@ impl App {
             let mut to_cancel: Option<u64> = None;
             let mut clear_finished = false;
 
-            ui.horizontal(|ui| {
+            let streams = self.queue.max_concurrent();
+            let stream_label = if streams == 1 {
+                "1 stream".to_string()
+            } else {
+                format!("{streams} parallel streams")
+            };
+            let storage_note = match (&self.storage_profile, self.concurrency_mode) {
+                (Some(p), ConcurrencyMode::Auto) => {
+                    format!("{stream_label} (auto · {})", p.summary_badge())
+                }
+                (Some(p), ConcurrencyMode::Manual(_)) => {
+                    format!("{stream_label} (manual · {})", p.summary_badge())
+                }
+                (None, ConcurrencyMode::Auto) => format!("{stream_label} (probing drive…)"),
+                (None, ConcurrencyMode::Manual(_)) => format!("{stream_label} (manual)"),
+            };
+            let storage_tip = self
+                .storage_profile
+                .as_ref()
+                .map(|p| p.reason.clone())
+                .unwrap_or_else(|| {
+                    "Concurrency is automatically tuned to the target drive's write speed and host capability."
+                        .to_string()
+                });
+
+            ui.horizontal_wrapped(|ui| {
                 if ui.small_button("Clear finished").clicked() {
                     clear_finished = true;
                 }
+                ui.separator();
+                ui.label(
+                    egui::RichText::new(storage_note)
+                        .size(11.5)
+                        .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
+                )
+                .on_hover_text(storage_tip);
             });
             ui.add_space(6.0);
 
@@ -2664,6 +2774,62 @@ impl App {
                 self.action_write_license();
             }
         });
+        ui.add_space(14.0);
+        card(ui, "Download concurrency", |ui| {
+            self.render_concurrency_controls(ui);
+        });
+    }
+
+    fn render_concurrency_controls(&mut self, ui: &mut egui::Ui) {
+        let mut changed = false;
+        let auto_label = match &self.storage_profile {
+            Some(p) => format!(
+                "Auto ({} — {})",
+                p.recommended_concurrency,
+                p.summary_badge()
+            ),
+            None => "Auto (probes selected drive)".to_string(),
+        };
+        if ui
+            .radio_value(
+                &mut self.concurrency_mode,
+                ConcurrencyMode::Auto,
+                auto_label,
+            )
+            .clicked()
+        {
+            changed = true;
+        }
+        ui.horizontal_wrapped(|ui| {
+            ui.label("Manual override:");
+            for n in 1..=MAX_DOWNLOAD_CONCURRENCY {
+                let label = if n == 1 {
+                    "1 (serial)".to_string()
+                } else {
+                    format!("{n} parallel")
+                };
+                if ui
+                    .selectable_label(self.concurrency_mode == ConcurrencyMode::Manual(n), label)
+                    .clicked()
+                {
+                    self.concurrency_mode = ConcurrencyMode::Manual(n);
+                    changed = true;
+                }
+            }
+        });
+        if changed {
+            self.apply_concurrency_mode();
+        }
+        if let Some(p) = &self.storage_profile {
+            ui.small(&p.reason);
+        } else {
+            ui.small(
+                "USB 2.0 / slow flash & HDDs stay serial (1) to avoid write thrashing; USB 3.0+ and SSDs scale up to 4 parallel streams.",
+            );
+        }
+        if self.layout().is_some() && ui.small_button("Re-probe target drive").clicked() {
+            self.maybe_probe_storage(true);
+        }
     }
 
     fn readiness(&self) -> Readiness {
@@ -3573,6 +3739,10 @@ impl App {
                 if ui.button("Save license prefs to drive").clicked() {
                     self.action_write_license();
                 }
+
+                ui.separator();
+                ui.label(egui::RichText::new("Download concurrency").strong());
+                self.render_concurrency_controls(ui);
             });
         self.show_settings = open;
     }
