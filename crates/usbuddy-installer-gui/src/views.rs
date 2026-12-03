@@ -38,6 +38,7 @@ use crate::{
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_jobs();
+        self.poll_drive_presence();
         if self.job_running
             || self.queue.has_active_work()
             || self.storage_probe_rx.is_some()
@@ -45,6 +46,10 @@ impl eframe::App for App {
         {
             ui.ctx()
                 .request_repaint_after(std::time::Duration::from_millis(120));
+        } else if !self.drive.trim().is_empty() {
+            // Keep watching for USB unmount / pull / replug even while idle.
+            ui.ctx()
+                .request_repaint_after(std::time::Duration::from_millis(1250));
         }
 
         self.render_nav_rail(ui);
@@ -314,13 +319,29 @@ impl App {
                                                     .map(|s| s.to_string())
                                                     .or_else(|| Some(format_path(l.root())))
                                             })
+                                            .or_else(|| {
+                                                let t = self.drive.trim();
+                                                (!t.is_empty()).then(|| {
+                                                    std::path::Path::new(t)
+                                                        .file_name()
+                                                        .and_then(|n| n.to_str())
+                                                        .map(|s| s.to_string())
+                                                        .unwrap_or_else(|| t.to_string())
+                                                })
+                                            })
                                             .unwrap_or_else(|| "No drive selected".to_string());
                                         ui.add(
                                             egui::Label::new(
                                                 RichText::new(drive_label)
                                                     .size(12.0)
                                                     .strong()
-                                                    .color(if r.drive_ok {
+                                                    .color(if self.is_drive_disconnected() {
+                                                        if self.drive_ejected_by_user {
+                                                            TEXT_SECONDARY
+                                                        } else {
+                                                            DANGER
+                                                        }
+                                                    } else if r.drive_ok {
                                                         TEXT_PRIMARY
                                                     } else {
                                                         TEXT_MUTED
@@ -328,7 +349,14 @@ impl App {
                                             )
                                             .truncate(),
                                         );
-                                        if let Some(p) = &self.storage_profile {
+                                        if self.is_drive_disconnected() {
+                                            let (msg, col) = if self.drive_ejected_by_user {
+                                                ("✓ Safely ejected", SUCCESS)
+                                            } else {
+                                                ("● Disconnected", DANGER)
+                                            };
+                                            ui.label(RichText::new(msg).size(10.5).color(col));
+                                        } else if let Some(p) = &self.storage_profile {
                                             let avail = p
                                                 .available_bytes
                                                 .map(|b| format!("{} free", format_bytes(b)))
@@ -559,7 +587,13 @@ impl App {
                 )
                 .show_inside(ui, |ui| {
                     ui.horizontal_centered(|ui| {
-                        let (dot_color, status_text) = if self.job_running {
+                        let (dot_color, status_text) = if self.is_drive_disconnected() {
+                            if self.drive_ejected_by_user {
+                                (SUCCESS, "Drive ejected")
+                            } else {
+                                (DANGER, "Drive disconnected")
+                            }
+                        } else if self.job_running {
                             (WARNING, "Working…")
                         } else if active_dl > 0 {
                             (ACCENT_LIGHT, "Downloading…")
@@ -741,6 +775,8 @@ impl App {
                                     );
                                     ui.add_space(18.0);
 
+                                    self.render_drive_disconnected_banner(ui);
+
                                     if in_settings {
                                         self.render_page_settings(ui);
                                     } else if self.ui_mode == UiMode::Guided {
@@ -836,15 +872,77 @@ impl App {
         ui.add_space(16.0);
     }
 
+    pub(crate) fn render_drive_disconnected_banner(&mut self, ui: &mut Ui) {
+        if !self.is_drive_disconnected() {
+            return;
+        }
+        let outer_w = ui.available_width().max(240.0);
+        let inner_w = (outer_w - 34.0).max(200.0);
+        let (fill, stroke_col, title, body) = if self.drive_ejected_by_user {
+            (
+                SUCCESS_BG,
+                SUCCESS,
+                "Drive safely ejected",
+                format!(
+                    "{} has been ejected. You can unplug it safely, reconnect it, or pick another drive.",
+                    self.drive.trim()
+                ),
+            )
+        } else {
+            (
+                DANGER_BG,
+                DANGER,
+                "Drive disconnected",
+                format!(
+                    "{} was unmounted or unplugged. Active downloads were canceled to prevent write errors. Reconnect the drive or pick another folder.",
+                    self.drive.trim()
+                ),
+            )
+        };
+        Frame::new()
+            .fill(fill)
+            .stroke(Stroke::new(1.0, stroke_col.linear_multiply(0.75)))
+            .corner_radius(CornerRadius::same(10))
+            .inner_margin(Margin::symmetric(16, 12))
+            .show(ui, |ui| {
+                ui.vertical(|ui| {
+                    ui.set_min_width(inner_w);
+                    ui.set_max_width(inner_w);
+                    ui.horizontal(|ui| {
+                        ui.label(RichText::new(title).size(13.5).strong().color(TEXT_PRIMARY));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            if secondary_button(ui, true, "Pick another drive…").clicked() {
+                                self.pick_drive();
+                            }
+                        });
+                    });
+                    ui.add(
+                        egui::Label::new(RichText::new(body).size(12.0).color(TEXT_SECONDARY))
+                            .wrap(),
+                    );
+                });
+            });
+        ui.add_space(16.0);
+    }
+
     pub(crate) fn render_drive_card(&mut self, ui: &mut Ui) {
-        let (badge_txt, badge_fg, badge_bg) = match self.layout() {
-            None => ("Not selected".to_string(), TEXT_MUTED, BG_ROW),
-            Some(l) if !l.root().exists() => ("Path not found".to_string(), DANGER, DANGER_BG),
-            Some(l) if !l.is_initialized() => ("Needs setup".to_string(), WARNING, WARNING_BG),
-            Some(l) => match l.read_current() {
-                Ok(c) => (format!("Ready · v{}", c.active), SUCCESS, SUCCESS_BG),
-                Err(_) => ("Needs repair".to_string(), DANGER, DANGER_BG),
-            },
+        let (badge_txt, badge_fg, badge_bg) = if self.is_drive_disconnected() {
+            if self.drive_ejected_by_user {
+                ("Ejected".to_string(), SUCCESS, SUCCESS_BG)
+            } else {
+                ("Disconnected".to_string(), DANGER, DANGER_BG)
+            }
+        } else if !self.drive.trim().is_empty() && !self.drive_present {
+            ("Path not found".to_string(), DANGER, DANGER_BG)
+        } else {
+            match self.layout() {
+                None => ("Not selected".to_string(), TEXT_MUTED, BG_ROW),
+                Some(l) if !l.is_initialized() => ("Needs setup".to_string(), WARNING, WARNING_BG),
+                Some(l) => match l.read_current() {
+                    Ok(c) => (format!("Ready · v{}", c.active), SUCCESS, SUCCESS_BG),
+                    Err(_) => ("Needs repair".to_string(), DANGER, DANGER_BG),
+                },
+            }
         };
 
         section_card(
@@ -2587,11 +2685,27 @@ impl App {
                         );
                         ui.add_space(18.0);
 
-                        if let Some(root) = ready.drive_root.as_ref()
-                            && primary_button(ui, true, "Open Drive Folder").clicked()
-                        {
-                            self.action_reveal_drive(root.clone());
-                        }
+                        let can_eject = self
+                            .storage_profile
+                            .as_ref()
+                            .is_some_and(|p| p.is_removable);
+                        let busy_now = self.job_running || self.queue.has_active_work();
+                        ui.horizontal(|ui| {
+                            if let Some(root) = ready.drive_root.as_ref()
+                                && primary_button(ui, true, "Open Drive Folder").clicked()
+                            {
+                                self.action_reveal_drive(root.clone());
+                            }
+                            if can_eject
+                                && secondary_button(ui, !busy_now, "Eject Drive")
+                                    .on_disabled_hover_text(
+                                        "Wait for active downloads or installs to finish before ejecting.",
+                                    )
+                                    .clicked()
+                            {
+                                self.action_eject_drive();
+                            }
+                        });
                     } else {
                         ui.label(
                             RichText::new("Almost ready")
@@ -3006,5 +3120,52 @@ mod tests {
             }
             _ => {}
         }
+    }
+
+    #[test]
+    fn detects_drive_pull_cancels_active_and_recovers_on_replug() {
+        let tmp = tempdir().unwrap();
+        let drive_path = tmp.path().join("USBUDDY_TEST");
+        std::fs::create_dir_all(&drive_path).unwrap();
+
+        let mut app = App::new(Some(drive_path.clone()));
+        assert!(app.layout().is_some());
+        assert!(!app.is_drive_disconnected());
+
+        // Simulate drive pull / unmount.
+        std::fs::remove_dir_all(&drive_path).unwrap();
+        app.last_drive_check = std::time::Instant::now() - std::time::Duration::from_secs(5);
+        app.poll_drive_presence();
+
+        assert!(app.layout().is_none());
+        assert!(app.is_drive_disconnected());
+
+        // Verify the disconnected banner renders cleanly without overflow.
+        let ctx = egui::Context::default();
+        ui_kit::install_fonts(&ctx);
+        ui_kit::apply_theme(&ctx);
+        let mut raw = egui::RawInput {
+            screen_rect: Some(egui::Rect::from_min_size(
+                egui::Pos2::ZERO,
+                egui::vec2(1120.0, 760.0),
+            )),
+            ..Default::default()
+        };
+        let out = ctx.run_ui(raw.take(), |ui| {
+            app.render_nav_rail(ui);
+            app.render_bottom_bar_and_log(ui);
+            app.render_main(ui);
+        });
+        for clipped in &out.shapes {
+            check_shape_sanity(&clipped.shape, 1120.0, "DisconnectedBanner");
+        }
+
+        // Simulate plugging the drive back in.
+        std::fs::create_dir_all(&drive_path).unwrap();
+        app.last_drive_check = std::time::Instant::now() - std::time::Duration::from_secs(5);
+        app.poll_drive_presence();
+
+        assert!(app.layout().is_some());
+        assert!(!app.is_drive_disconnected());
     }
 }

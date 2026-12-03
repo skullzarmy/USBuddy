@@ -199,6 +199,8 @@ pub struct StorageProfile {
     pub kind: StorageKind,
     pub is_removable: bool,
     #[serde(skip_serializing_if = "Option::is_none")]
+    pub mount_point: Option<PathBuf>,
+    #[serde(skip_serializing_if = "Option::is_none")]
     pub file_system: Option<String>,
     #[serde(skip_serializing_if = "Option::is_none")]
     pub available_bytes: Option<u64>,
@@ -390,14 +392,15 @@ pub fn probe_storage_profile(drive_root: &Path, host_mem: MemorySnapshot) -> Sto
         .filter(|d| canonical.starts_with(d.mount_point()))
         .max_by_key(|d| d.mount_point().as_os_str().len());
 
-    let (disk_kind, is_removable, file_system, available_bytes) = match matched_disk {
+    let (disk_kind, is_removable, mount_point, file_system, available_bytes) = match matched_disk {
         Some(d) => (
             d.kind(),
             d.is_removable(),
+            Some(d.mount_point().to_path_buf()),
             Some(d.file_system().to_string_lossy().to_string()),
             Some(d.available_space()),
         ),
-        None => (DiskKind::Unknown(-1), false, None, None),
+        None => (DiskKind::Unknown(-1), false, None, None, None),
     };
 
     let write_mb_per_sec = probe_drive_write_speed(&canonical);
@@ -424,6 +427,7 @@ pub fn probe_storage_profile(drive_root: &Path, host_mem: MemorySnapshot) -> Sto
     StorageProfile {
         kind,
         is_removable,
+        mount_point,
         file_system,
         available_bytes,
         write_mb_per_sec,
@@ -432,6 +436,59 @@ pub fn probe_storage_profile(drive_root: &Path, host_mem: MemorySnapshot) -> Sto
         reason,
         has_4gb_file_limit,
     }
+}
+
+/// Checks whether `drive_root` is currently mounted and accessible.
+///
+/// On macOS/Windows, unmounting or pulling a USB drive removes `/Volumes/<name>`
+/// or the drive letter immediately (`!drive_root.is_dir()`). On Linux, `umount`
+/// can leave an empty mountpoint directory behind; when `expected_mount` is a
+/// known non-root removable mountpoint (or under `/Volumes`, `/media`, `/run/media`,
+/// `/mnt`), we also verify the mountpoint is still present in the OS mount table.
+pub fn is_storage_mounted(
+    drive_root: &Path,
+    expected_mount: Option<&Path>,
+    is_removable: bool,
+) -> bool {
+    if !drive_root.is_dir() {
+        return false;
+    }
+    // Verify the directory can still be opened (catches stale/hung mount FDs on pull).
+    if std::fs::read_dir(drive_root).is_err() {
+        return false;
+    }
+
+    let check_mount = if let Some(mp) = expected_mount {
+        let is_root = mp == Path::new("/") || mp.as_os_str().is_empty();
+        (is_removable || looks_like_removable_mount(mp)) && !is_root
+    } else {
+        looks_like_removable_mount(drive_root)
+    };
+
+    if check_mount {
+        let disks = Disks::new_with_refreshed_list();
+        if let Some(mp) = expected_mount {
+            return disks.list().iter().any(|d| d.mount_point() == mp);
+        }
+        let canonical = drive_root
+            .canonicalize()
+            .unwrap_or_else(|_| drive_root.to_path_buf());
+        // If under /Volumes/<x> or /media/... check that a non-root disk owns it.
+        return disks.list().iter().any(|d| {
+            let mp = d.mount_point();
+            mp != Path::new("/") && canonical.starts_with(mp)
+        });
+    }
+
+    true
+}
+
+fn looks_like_removable_mount(path: &Path) -> bool {
+    let s = path.to_string_lossy();
+    s.starts_with("/Volumes/")
+        || s.starts_with("/media/")
+        || s.starts_with("/run/media/")
+        || s.starts_with("/mnt/")
 }
 
 /// Writes 2 MiB to a temporary file inside `drive_root`, flushes to physical
@@ -662,5 +719,21 @@ mod tests {
         let profile = probe_storage_profile(dir.path(), mem);
         assert!(profile.write_mb_per_sec.is_some());
         assert!((1..=MAX_DOWNLOAD_CONCURRENCY).contains(&profile.recommended_concurrency));
+    }
+
+    #[test]
+    fn detects_missing_or_unmounted_drive_root() {
+        let dir = tempdir().unwrap();
+        let path = dir.path().to_path_buf();
+        assert!(is_storage_mounted(&path, None, false));
+        // Simulating an unmounted removable mountpoint that no longer exists in OS mount table.
+        assert!(!is_storage_mounted(
+            &path,
+            Some(Path::new("/Volumes/USBUDDY_GHOST_NOT_MOUNTED")),
+            true
+        ));
+        drop(dir);
+        // Once the directory disappears (macOS/Windows unmount or pull), returns false.
+        assert!(!is_storage_mounted(&path, None, false));
     }
 }

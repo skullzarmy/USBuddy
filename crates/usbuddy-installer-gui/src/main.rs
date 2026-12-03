@@ -32,11 +32,12 @@ use semver::Version;
 use usbuddy_core::{
     catalog::{Catalog, ModelEntry, load_catalog},
     compiled_version,
-    diag::{MAX_DOWNLOAD_CONCURRENCY, StorageProfile, probe_storage_profile},
+    diag::{MAX_DOWNLOAD_CONCURRENCY, StorageProfile, is_storage_mounted, probe_storage_profile},
     download::{
         DownloadControl, DownloadProgress, download_verified_with_progress,
         download_verified_with_progress_controlled,
     },
+    eject::spawn_detached_eject,
     engine::{
         AssetProgress, DEFAULT_LLAMA_TAG, DEFAULT_RUNTIME_RELEASE_BASE, EngineSelection,
         EngineStatus, EngineTarget, install_engines_with_asset_progress,
@@ -224,6 +225,34 @@ impl QueueState {
         {
             it.cancel.store(true, Ordering::Relaxed);
         }
+    }
+
+    /// Immediately cancels every `Pending` and `Running` item (used when the
+    /// target USB drive is unmounted or physically pulled mid-download).
+    fn cancel_all_active(&self) -> usize {
+        let count = {
+            let mut items = self.items.lock().unwrap();
+            let mut n = 0usize;
+            for it in items.iter_mut() {
+                match it.status {
+                    QueueStatus::Pending => {
+                        it.status = QueueStatus::Canceled;
+                        it.finished = Some(Instant::now());
+                        n += 1;
+                    }
+                    QueueStatus::Running => {
+                        it.cancel.store(true, Ordering::Relaxed);
+                        n += 1;
+                    }
+                    _ => {}
+                }
+            }
+            n
+        };
+        if count > 0 {
+            self.cv.notify_all();
+        }
+        count
     }
 
     fn clear_finished(&self) {
@@ -639,6 +668,12 @@ struct App {
 
     // State
     layout_cache: Option<DriveLayout>,
+    drive_present: bool,
+    drive_was_connected: bool,
+    drive_ejected_by_user: bool,
+    expected_mount_point: Option<PathBuf>,
+    expected_removable: bool,
+    last_drive_check: Instant,
     storage_profile: Option<StorageProfile>,
     probed_drive_root: Option<PathBuf>,
     storage_probe_rx: Option<mpsc::Receiver<(PathBuf, StorageProfile)>>,
@@ -711,6 +746,12 @@ impl App {
             license_scope: LicenseScope::PermissiveOnly,
             concurrency_mode: ConcurrencyMode::Auto,
             layout_cache: None,
+            drive_present: false,
+            drive_was_connected: false,
+            drive_ejected_by_user: false,
+            expected_mount_point: None,
+            expected_removable: false,
+            last_drive_check: Instant::now(),
             storage_profile: None,
             probed_drive_root: None,
             storage_probe_rx: None,
@@ -774,12 +815,39 @@ impl App {
 
     fn refresh_layout(&mut self) {
         let trimmed = self.drive.trim();
-        self.layout_cache = if trimmed.is_empty() {
-            None
-        } else {
-            Some(DriveLayout::new(PathBuf::from(trimmed)))
-        };
-        if let Some(layout) = self.layout_cache.as_ref() {
+        let prev_root = self.layout_cache.as_ref().map(|l| l.root().to_path_buf());
+        if trimmed.is_empty() {
+            self.layout_cache = None;
+            self.drive_present = false;
+            self.drive_was_connected = false;
+            self.drive_ejected_by_user = false;
+            self.expected_mount_point = None;
+            self.expected_removable = false;
+            self.storage_profile = None;
+            self.probed_drive_root = None;
+            self.engines.clear();
+            self.apply_concurrency_mode();
+            return;
+        }
+        let new_root = PathBuf::from(trimmed);
+        if prev_root.as_ref() != Some(&new_root) {
+            self.drive_was_connected = false;
+            self.drive_ejected_by_user = false;
+            self.expected_mount_point = None;
+            self.expected_removable = false;
+        }
+        let mounted = is_storage_mounted(
+            &new_root,
+            self.expected_mount_point.as_deref(),
+            self.expected_removable,
+        );
+        self.drive_present = mounted;
+        if mounted {
+            self.drive_was_connected = true;
+            self.drive_ejected_by_user = false;
+        }
+        self.layout_cache = Some(DriveLayout::new(new_root));
+        if mounted && let Some(layout) = self.layout_cache.as_ref() {
             let prof = DriveProfileConfig::load(layout).profile;
             self.drive_profile = prof;
             if prof == DriveProfile::HomeAssistant {
@@ -791,6 +859,86 @@ impl App {
             self.voice_prefs = vp;
         }
         self.maybe_probe_storage(false);
+    }
+
+    /// Periodically checks whether the selected target drive is still mounted
+    /// and accessible (detecting USB unmount, physical pull, or hot-replug).
+    pub(crate) fn poll_drive_presence(&mut self) {
+        let trimmed = self.drive.trim();
+        if trimmed.is_empty() {
+            return;
+        }
+        if self.last_drive_check.elapsed() < std::time::Duration::from_millis(1250) {
+            return;
+        }
+        self.last_drive_check = Instant::now();
+        let root = PathBuf::from(trimmed);
+        let mounted = is_storage_mounted(
+            &root,
+            self.expected_mount_point.as_deref(),
+            self.expected_removable,
+        );
+
+        if self.drive_present && !mounted {
+            self.drive_present = false;
+            let canceled = self.queue.cancel_all_active();
+            self.engines.clear();
+            self.storage_profile = None;
+            self.probed_drive_root = None;
+            self.storage_probe_rx = None;
+            if self.drive_ejected_by_user {
+                self.log(format!("✓ Drive safely ejected: {}", root.display()));
+            } else if canceled > 0 {
+                self.log(format!(
+                    "[warn] Drive disconnected: {} — canceled {canceled} active download(s)",
+                    root.display()
+                ));
+            } else {
+                self.log(format!("[warn] Drive disconnected: {}", root.display()));
+            }
+        } else if !self.drive_present && mounted {
+            self.drive_present = true;
+            self.drive_was_connected = true;
+            self.drive_ejected_by_user = false;
+            self.log(format!("✓ Drive connected: {}", root.display()));
+            self.refresh_layout();
+            self.refresh_engine_status();
+            self.try_load_drive_catalog_silent();
+            if self.catalog.is_none() {
+                self.load_bundled_catalog_in_memory();
+            }
+            if self.wizard_recipe.primary_llm_id.is_none() {
+                self.sync_wizard_recipe_defaults();
+            }
+        }
+    }
+
+    pub(crate) fn is_drive_disconnected(&self) -> bool {
+        !self.drive.trim().is_empty() && !self.drive_present && self.drive_was_connected
+    }
+
+    pub(crate) fn action_eject_drive(&mut self) {
+        let Some(mount) = self
+            .storage_profile
+            .as_ref()
+            .and_then(|p| p.mount_point.clone())
+            .or_else(|| self.layout().map(|l| l.root().to_path_buf()))
+        else {
+            return;
+        };
+        if self.job_running || self.queue.has_active_work() {
+            self.log("[warn] Finish or cancel active downloads before ejecting");
+            return;
+        }
+        match spawn_detached_eject(&mount) {
+            Ok(()) => {
+                self.drive_ejected_by_user = true;
+                self.log(format!("Ejecting {}…", mount.display()));
+            }
+            Err(e) => {
+                self.log(format!("[error] eject failed: {e}"));
+            }
+        }
     }
 
     fn apply_concurrency_mode(&self) {
@@ -806,7 +954,7 @@ impl App {
     }
 
     fn maybe_probe_storage(&mut self, force: bool) {
-        let Some(root) = self.layout_cache.as_ref().map(|l| l.root().to_path_buf()) else {
+        let Some(root) = self.layout().map(|l| l.root().to_path_buf()) else {
             self.storage_profile = None;
             self.probed_drive_root = None;
             self.apply_concurrency_mode();
@@ -829,7 +977,11 @@ impl App {
     }
 
     fn layout(&self) -> Option<&DriveLayout> {
-        self.layout_cache.as_ref()
+        if self.drive_present {
+            self.layout_cache.as_ref()
+        } else {
+            None
+        }
     }
 
     fn log(&mut self, line: impl Into<String>) {
@@ -933,12 +1085,14 @@ impl App {
             match rx.try_recv() {
                 Ok((root, profile)) => {
                     self.storage_probe_rx = None;
-                    if self.probed_drive_root.as_ref() == Some(&root) {
+                    if self.probed_drive_root.as_ref() == Some(&root) && self.drive_present {
                         self.log(format!(
                             "• Storage: {} — {}",
                             profile.summary_badge(),
                             profile.reason
                         ));
+                        self.expected_mount_point = profile.mount_point.clone();
+                        self.expected_removable = profile.is_removable;
                         self.storage_profile = Some(profile);
                         self.apply_concurrency_mode();
                     }
