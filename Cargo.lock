@@ -5822,7 +5822,6 @@ dependencies = [
 name = "usbuddy-installer-gui"
 version = "0.1.5"
 dependencies = [
- "anyhow",
  "clap",
  "eframe",
  "egui",
