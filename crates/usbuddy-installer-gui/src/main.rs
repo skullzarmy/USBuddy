@@ -1634,18 +1634,28 @@ impl App {
 
     fn render_profile_card(&mut self, ui: &mut egui::Ui) {
         card(ui, "Installation Mode", |ui| {
-            ui.label(
-                egui::RichText::new(
-                    "Choose what this USB stick is built for. Sets smart defaults across Models, Voice, and Launch (saved in .usbuddy/drive-profile.toml).",
+            ui.add(
+                egui::Label::new(
+                    egui::RichText::new(
+                        "Choose what this USB stick is built for. Sets smart defaults across Models, Voice, and Launch.",
+                    )
+                    .size(12.5)
+                    .color(egui::Color32::from_rgb(0x8b, 0x94, 0x9e)),
                 )
-                .size(12.5)
-                .color(egui::Color32::from_rgb(0x8b, 0x94, 0x9e)),
+                .wrap(),
             );
             ui.add_space(6.0);
 
-            let card_w = ((ui.available_width() - 12.0) / 2.0).max(260.0);
+            let avail = ui.available_width();
+            let cols = if avail >= 560.0 { 2 } else { 1 };
+            let col_w = if cols == 2 {
+                ((avail - 12.0) / 2.0 - 24.0).max(200.0)
+            } else {
+                (avail - 24.0).max(200.0)
+            };
+
             egui::Grid::new("install-mode-grid")
-                .num_columns(2)
+                .num_columns(cols)
                 .spacing([12.0, 10.0])
                 .show(ui, |ui| {
                     for (idx, prof) in DriveProfile::ALL.iter().copied().enumerate() {
@@ -1664,34 +1674,34 @@ impl App {
                             .fill(fill)
                             .stroke(stroke)
                             .corner_radius(egui::CornerRadius::same(10))
-                            .inner_margin(egui::Margin::same(12))
+                            .inner_margin(egui::Margin::same(11))
                             .show(ui, |ui| {
-                                ui.set_min_width(card_w - 26.0);
-                                ui.set_max_width(card_w - 26.0);
-                                ui.horizontal(|ui| {
-                                    ui.label(
-                                        egui::RichText::new(prof.label())
-                                            .size(14.0)
-                                            .strong()
-                                            .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
-                                    );
-                                    if selected {
-                                        ui.with_layout(
-                                            egui::Layout::right_to_left(egui::Align::Center),
-                                            |ui| {
-                                                ui.colored_label(
-                                                    egui::Color32::from_rgb(0x2d, 0xa3, 0xf6),
-                                                    "● Active",
-                                                );
+                                ui.set_width(col_w);
+                                let title = if selected {
+                                    format!("● {}", prof.label())
+                                } else {
+                                    prof.label().to_string()
+                                };
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(title).size(13.5).strong().color(
+                                            if selected {
+                                                egui::Color32::from_rgb(0x58, 0xa6, 0xff)
+                                            } else {
+                                                egui::Color32::from_rgb(0xe6, 0xed, 0xf3)
                                             },
-                                        );
-                                    }
-                                });
+                                        ),
+                                    )
+                                    .wrap(),
+                                );
                                 ui.add_space(3.0);
-                                ui.label(
-                                    egui::RichText::new(prof.summary())
-                                        .size(12.0)
-                                        .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
+                                ui.add(
+                                    egui::Label::new(
+                                        egui::RichText::new(prof.summary())
+                                            .size(11.5)
+                                            .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
+                                    )
+                                    .wrap(),
                                 );
                             });
 
@@ -1736,7 +1746,7 @@ impl App {
                                 }
                             }
                         }
-                        if idx % 2 == 1 {
+                        if cols == 1 || idx % 2 == 1 {
                             ui.end_row();
                         }
                     }
@@ -1744,9 +1754,15 @@ impl App {
 
             if self.drive_profile.is_experimental() {
                 ui.add_space(6.0);
-                ui.colored_label(
-                    egui::Color32::from_rgb(0xff, 0xd2, 0x3f),
-                    "⚠ Experimental: Home Assistant headless + Wyoming voice + Needle 3 routing are undergoing live Raspberry Pi / HAOS testing.",
+                ui.add(
+                    egui::Label::new(
+                        egui::RichText::new(
+                            "⚠ Experimental: Home Assistant headless + Wyoming voice + Needle 3 routing are undergoing live Raspberry Pi / HAOS testing.",
+                        )
+                        .size(12.0)
+                        .color(egui::Color32::from_rgb(0xff, 0xd2, 0x3f)),
+                    )
+                    .wrap(),
                 );
             }
         });
@@ -1958,17 +1974,17 @@ impl App {
 
         ui.add_space(14.0);
 
-        // Card 2: Voice & Tool Engines (clean 4-column grid, zero clipping)
+        // Card 2: Voice & Tool Engines (3 compact columns guaranteed to fit at 860px+)
         let engines_title = format!("2. Voice & Tool Engines ({})", status_target.dir_name());
         let mut engine_to_install: Option<VoiceEngineKind> = None;
         card(ui, &engines_title, |ui| {
+            let name_w = (ui.available_width() - 220.0).max(200.0);
             egui::Grid::new("voice-engines-grid")
-                .num_columns(4)
+                .num_columns(3)
                 .striped(true)
-                .spacing([14.0, 8.0])
+                .spacing([12.0, 8.0])
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new("Engine").strong());
-                    ui.label(egui::RichText::new("Powers").strong());
                     ui.label(egui::RichText::new("Status").strong());
                     ui.label(egui::RichText::new("Action").strong());
                     ui.end_row();
@@ -1982,26 +1998,32 @@ impl App {
                                 "Kokoro TTS + Moonshine / SenseVoice STT"
                             }
                         };
-                        ui.label(egui::RichText::new(st.engine.id()).strong());
-                        ui.label(
-                            egui::RichText::new(powers)
-                                .size(12.5)
-                                .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                        );
+                        ui.vertical(|ui| {
+                            ui.set_max_width(name_w);
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(st.engine.id()).strong())
+                                    .wrap(),
+                            );
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(powers)
+                                        .size(11.5)
+                                        .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
+                                )
+                                .wrap(),
+                            );
+                        });
                         if st.installed {
                             ui.colored_label(
                                 egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
                                 "● Installed",
                             );
                         } else if !st.supported {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(0x6b, 0x77, 0x85),
-                                "○ N/A for target",
-                            );
+                            ui.colored_label(egui::Color32::from_rgb(0x6b, 0x77, 0x85), "○ N/A");
                         } else {
                             ui.colored_label(
                                 egui::Color32::from_rgb(0x9a, 0xa5, 0xb4),
-                                "○ Not installed",
+                                "○ Missing",
                             );
                         }
                         if st.supported || self.voice_target == VoiceTargetChoice::AllPlatforms {
@@ -2090,15 +2112,15 @@ impl App {
             });
             ui.add_space(6.0);
 
+            let model_col_w = (ui.available_width() - 310.0).max(190.0);
             egui::Grid::new("voice-models-grid")
-                .num_columns(5)
+                .num_columns(4)
                 .striped(true)
-                .spacing([12.0, 8.0])
+                .spacing([10.0, 8.0])
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new("Model").strong());
                     ui.label(egui::RichText::new("Role").strong());
                     ui.label(egui::RichText::new("Size").strong());
-                    ui.label(egui::RichText::new("Engine").strong());
                     ui.label(egui::RichText::new("Action").strong());
                     ui.end_row();
 
@@ -2111,35 +2133,46 @@ impl App {
                             .iter()
                             .any(|s| s.engine == spec.engine && s.installed);
 
-                        ui.label(egui::RichText::new(spec.display_name).strong())
+                        ui.vertical(|ui| {
+                            ui.set_max_width(model_col_w);
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(spec.display_name).strong())
+                                    .wrap(),
+                            )
                             .on_hover_text(format!(
                                 "{}\nLicense: {} · Languages: {}",
                                 spec.summary,
                                 spec.license,
                                 spec.languages.join(", ")
                             ));
+                            let eng_note = if eng_ready {
+                                format!("✓ {} ready", spec.engine.id())
+                            } else {
+                                format!("auto-installs {}", spec.engine.id())
+                            };
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(format!("{} · {}", eng_note, spec.license))
+                                        .size(11.0)
+                                        .color(if eng_ready {
+                                            egui::Color32::from_rgb(0x8b, 0x94, 0x9e)
+                                        } else {
+                                            egui::Color32::from_rgb(0xff, 0xb3, 0x00)
+                                        }),
+                                )
+                                .wrap(),
+                            );
+                        });
 
                         let (role_txt, role_col) = match spec.role {
                             VoiceRole::Stt => ("STT", egui::Color32::from_rgb(0x58, 0xa6, 0xff)),
                             VoiceRole::ToolRouter => {
-                                ("Tool Router", egui::Color32::from_rgb(0xd2, 0xa8, 0xff))
+                                ("Tool", egui::Color32::from_rgb(0xd2, 0xa8, 0xff))
                             }
                             VoiceRole::Tts => ("TTS", egui::Color32::from_rgb(0x56, 0xd3, 0x64)),
                         };
                         ui.colored_label(role_col, role_txt);
                         ui.label(format_bytes(spec.size_bytes));
-
-                        if eng_ready {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
-                                format!("✓ {}", spec.engine.id()),
-                            );
-                        } else {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(0xff, 0xb3, 0x00),
-                                format!("auto-installs {}", spec.engine.id()),
-                            );
-                        }
 
                         ui.horizontal(|ui| {
                             if is_installed {
@@ -2162,42 +2195,41 @@ impl App {
                                 } else {
                                     match spec.role {
                                         VoiceRole::Stt => {
-                                            if ui.small_button("Set Active").clicked() {
+                                            if ui.small_button("Use").clicked() {
                                                 set_active_stt = Some(spec.id.to_string());
                                             }
                                         }
                                         VoiceRole::Tts => {
-                                            if ui.small_button("Set Active").clicked() {
+                                            if ui.small_button("Use").clicked() {
                                                 set_active_tts = Some(spec.id.to_string());
                                             }
                                         }
                                         VoiceRole::ToolRouter => {
                                             ui.colored_label(
                                                 egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
-                                                "Installed",
+                                                "Ready",
                                             );
                                         }
                                     }
                                 }
                                 if ui
-                                    .add_enabled(!self.job_running, egui::Button::new("Remove"))
+                                    .add_enabled(!self.job_running, egui::Button::new("✕").small())
+                                    .on_hover_text("Remove")
                                     .clicked()
                                 {
                                     model_to_remove = Some(spec.id.to_string());
                                 }
-                            } else {
-                                let btn_lbl = if eng_ready {
-                                    "⬇ Download"
+                            } else if ui
+                                .add_enabled(!self.job_running, egui::Button::new("⬇ Download"))
+                                .on_hover_text(if eng_ready {
+                                    "Download and SHA256-verify model"
                                 } else {
-                                    "⬇ Install + Engine"
-                                };
-                                if ui
-                                    .add_enabled(!self.job_running, egui::Button::new(btn_lbl))
-                                    .clicked()
-                                {
-                                    model_to_download =
-                                        Some((spec.id.to_string(), spec.engine, !eng_ready));
-                                }
+                                    "Auto-installs required engine first, then downloads model"
+                                })
+                                .clicked()
+                            {
+                                model_to_download =
+                                    Some((spec.id.to_string(), spec.engine, !eng_ready));
                             }
                         });
                         ui.end_row();
@@ -2340,12 +2372,14 @@ impl App {
                     prefs_dirty = true;
                 }
             });
+            ui.add_space(4.0);
+            ui.label("Whistle keyword biasing (comma-separated room & device names):");
             ui.horizontal(|ui| {
-                ui.label("Whistle keyword biasing (comma-separated rooms/devices):");
+                let input_w = (ui.available_width() - 90.0).max(160.0);
                 ui.add(
                     egui::TextEdit::singleline(&mut self.voice_keywords_input)
                         .hint_text("kitchen lights, living room fan, office lamp")
-                        .desired_width(320.0),
+                        .desired_width(input_w),
                 );
                 if ui.button("Save").clicked() {
                     self.voice_prefs.whistle_keywords = self
@@ -3325,18 +3359,16 @@ impl App {
 
             let effective_mem = self.ram_preview.effective_memory(memory);
             let query = self.model_search.trim().to_ascii_lowercase();
+            let model_col_w = (ui.available_width() - 310.0).max(180.0);
 
             egui::Grid::new("models-grid")
-                .num_columns(5)
+                .num_columns(4)
                 .striped(true)
-                .spacing([12.0, 6.0])
+                .spacing([10.0, 6.0])
                 .show(ui, |ui| {
                     ui.label(egui::RichText::new("Model").strong());
-                    ui.label(egui::RichText::new("Tags").strong());
                     ui.label(egui::RichText::new("Size").strong());
-                    ui.label(
-                        egui::RichText::new(format!("Fit ({})", self.ram_preview.label())).strong(),
-                    );
+                    ui.label(egui::RichText::new("Fit").strong());
                     ui.label(egui::RichText::new("Action").strong());
                     ui.end_row();
 
@@ -3360,15 +3392,6 @@ impl App {
                                 )
                             })
                             .unwrap_or_default();
-                        ui.label(&model.display_name).on_hover_text(format!(
-                            "id: {}\nfile: {}\nlicense: {}\ncapabilities: {}{}\nsource: {}",
-                            model.id,
-                            model.file_name,
-                            model.license.spdx,
-                            model.capabilities.join(", "),
-                            mmproj_note,
-                            model.source.url
-                        ));
 
                         let mut tags = vec![model.profile.as_str()];
                         if model.capabilities.iter().any(|c| c == "systemone") {
@@ -3380,11 +3403,31 @@ impl App {
                         if model.capabilities.iter().any(|c| c == "code") {
                             tags.push("code");
                         }
-                        ui.label(
-                            egui::RichText::new(tags.join(" · "))
-                                .size(12.0)
-                                .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                        );
+
+                        ui.vertical(|ui| {
+                            ui.set_max_width(model_col_w);
+                            ui.add(
+                                egui::Label::new(egui::RichText::new(&model.display_name).strong())
+                                    .wrap(),
+                            )
+                            .on_hover_text(format!(
+                                "id: {}\nfile: {}\nlicense: {}\ncapabilities: {}{}\nsource: {}",
+                                model.id,
+                                model.file_name,
+                                model.license.spdx,
+                                model.capabilities.join(", "),
+                                mmproj_note,
+                                model.source.url
+                            ));
+                            ui.add(
+                                egui::Label::new(
+                                    egui::RichText::new(tags.join(" · "))
+                                        .size(11.0)
+                                        .color(egui::Color32::from_rgb(0x8b, 0x94, 0x9e)),
+                                )
+                                .wrap(),
+                            );
+                        });
 
                         let total_size =
                             model.size_bytes + model.mmproj.as_ref().map_or(0, |mp| mp.size_bytes);
@@ -3400,15 +3443,12 @@ impl App {
                             },
                         );
                         let (color, txt) = match decision.band {
-                            FitBand::Green => {
-                                (egui::Color32::from_rgb(0x4c, 0xaf, 0x50), "Comfortable")
-                            }
+                            FitBand::Green => (egui::Color32::from_rgb(0x4c, 0xaf, 0x50), "OK"),
                             FitBand::Yellow => (egui::Color32::from_rgb(0xff, 0xb3, 0x00), "Tight"),
-                            FitBand::Red => {
-                                (egui::Color32::from_rgb(0xe5, 0x73, 0x73), "Won't fit")
-                            }
+                            FitBand::Red => (egui::Color32::from_rgb(0xe5, 0x73, 0x73), "Too big"),
                         };
-                        ui.colored_label(color, txt);
+                        ui.colored_label(color, txt)
+                            .on_hover_text(format!("Fit preview for {}", self.ram_preview.label()));
 
                         let installed = installed_files.contains(&model.file_name);
                         // Reflect live queue state in the row so the user
@@ -3449,7 +3489,7 @@ impl App {
                             } else {
                                 let enabled = self.layout().is_some();
                                 if ui
-                                    .add_enabled(enabled, egui::Button::new("⬇ Queue download"))
+                                    .add_enabled(enabled, egui::Button::new("⬇ Download"))
                                     .on_disabled_hover_text(
                                         "Set the drive path above first (e.g. /Volumes/USBUDDY).",
                                     )
@@ -3518,6 +3558,9 @@ impl App {
 // --------------------------------------------------------------------
 
 fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
+    // Clamp every card's inner width to the viewport so cards share a crisp
+    // right edge and never overflow horizontally past the window border.
+    let inner_w = (ui.available_width() - 32.0).max(200.0);
     egui::Frame::new()
         .fill(egui::Color32::from_rgb(0x1a, 0x1f, 0x28))
         .stroke(egui::Stroke::new(
@@ -3527,6 +3570,8 @@ fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R
         .corner_radius(egui::CornerRadius::same(10))
         .inner_margin(egui::Margin::symmetric(16, 14))
         .show(ui, |ui| {
+            ui.set_min_width(inner_w);
+            ui.set_max_width(inner_w);
             ui.label(
                 egui::RichText::new(title)
                     .size(15.0)
@@ -3748,8 +3793,8 @@ fn main() -> eframe::Result<()> {
     let cli = Cli::parse();
     let app = App::new(cli.drive);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1100.0, 760.0])
-        .with_min_inner_size([800.0, 500.0])
+        .with_inner_size([1160.0, 780.0])
+        .with_min_inner_size([860.0, 560.0])
         .with_title("USBuddy installer");
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);
