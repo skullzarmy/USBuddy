@@ -32,6 +32,7 @@ use crate::{
         list_row, micro_chip, pill, primary_button, row_action_button, secondary_button,
         section_card, selectable_tile, wizard_footer,
     },
+    wizard::{UiMode, WizardStep},
 };
 
 impl eframe::App for App {
@@ -59,15 +60,53 @@ impl App {
         let Some(dir) = self.screenshot_dir.clone() else {
             return;
         };
-        const PAGES: [(Page, &str); 5] = [
-            (Page::Setup, "01_setup.png"),
-            (Page::Models, "02_models.png"),
-            (Page::Voice, "03_voice.png"),
-            (Page::Home, "04_launch.png"),
-            (Page::Settings, "05_settings.png"),
+        #[derive(Clone, Copy)]
+        enum ShotTarget {
+            GuidedStart,
+            GuidedRecipeHa,
+            GuidedInstallHa,
+            AdvancedModels,
+            AdvancedVoice,
+        }
+        const SHOTS: [(ShotTarget, &str); 5] = [
+            (ShotTarget::GuidedStart, "01_guided_start.png"),
+            (ShotTarget::GuidedRecipeHa, "02_guided_recipe_ha.png"),
+            (ShotTarget::GuidedInstallHa, "03_guided_install_ha.png"),
+            (ShotTarget::AdvancedModels, "04_advanced_models.png"),
+            (ShotTarget::AdvancedVoice, "05_advanced_voice.png"),
         ];
 
-        // Collect any delivered framebuffer screenshot first.
+        let apply_shot = |app: &mut App, t: ShotTarget| match t {
+            ShotTarget::GuidedStart => {
+                app.ui_mode = UiMode::Guided;
+                app.current_page = Page::Setup;
+                app.wizard_step = WizardStep::Start;
+            }
+            ShotTarget::GuidedRecipeHa => {
+                app.ui_mode = UiMode::Guided;
+                app.current_page = Page::Setup;
+                app.drive_profile = DriveProfile::HomeAssistant;
+                app.ram_preview = RamPreviewTarget::Pi4_4Gb;
+                app.sync_wizard_recipe_defaults();
+                app.wizard_step = WizardStep::Recipe;
+            }
+            ShotTarget::GuidedInstallHa => {
+                app.ui_mode = UiMode::Guided;
+                app.current_page = Page::Setup;
+                app.drive_profile = DriveProfile::HomeAssistant;
+                app.ram_preview = RamPreviewTarget::Pi4_4Gb;
+                app.wizard_step = WizardStep::Install;
+            }
+            ShotTarget::AdvancedModels => {
+                app.ui_mode = UiMode::Advanced;
+                app.current_page = Page::Models;
+            }
+            ShotTarget::AdvancedVoice => {
+                app.ui_mode = UiMode::Advanced;
+                app.current_page = Page::Voice;
+            }
+        };
+
         let captured = ctx.input(|i| {
             i.events.iter().find_map(|ev| match ev {
                 egui::Event::Screenshot { image, .. } => Some(image.clone()),
@@ -77,7 +116,7 @@ impl App {
         if let Some(img) = captured
             && self.screenshot_pending
         {
-            if let Some((_, name)) = PAGES.get(self.screenshot_step) {
+            if let Some((_, name)) = SHOTS.get(self.screenshot_step) {
                 let [w, h] = img.size;
                 let mut rgba = Vec::with_capacity(w * h * 4);
                 for px in &img.pixels {
@@ -90,16 +129,18 @@ impl App {
             self.screenshot_pending = false;
             self.screenshot_step += 1;
             self.screenshot_wait = 0;
-            if let Some((next_page, _)) = PAGES.get(self.screenshot_step) {
-                self.current_page = *next_page;
+            if let Some((next_t, _)) = SHOTS.get(self.screenshot_step) {
+                apply_shot(self, *next_t);
             } else {
                 ctx.send_viewport_cmd(egui::ViewportCommand::Close);
             }
             return;
         }
 
-        if self.screenshot_step < PAGES.len() && !self.screenshot_pending {
-            self.current_page = PAGES[self.screenshot_step].0;
+        if self.screenshot_step < SHOTS.len() && !self.screenshot_pending {
+            if self.screenshot_wait == 0 {
+                apply_shot(self, SHOTS[self.screenshot_step].0);
+            }
             self.screenshot_wait += 1;
             if self.screenshot_wait >= 4 {
                 self.screenshot_pending = true;
@@ -157,16 +198,89 @@ impl App {
                     });
                 });
 
-                ui.add_space(20.0);
+                ui.add_space(14.0);
 
-                // Wizard steps
-                self.nav_step_row(ui, Page::Setup, Some(setup_done), true);
-                ui.add_space(4.0);
-                self.nav_step_row(ui, Page::Models, Some(models_done), r.drive_ok);
-                ui.add_space(4.0);
-                self.nav_step_row(ui, Page::Voice, Some(voice_count > 0), r.drive_ok);
-                ui.add_space(4.0);
-                self.nav_step_row(ui, Page::Home, Some(home_ready), setup_done);
+                // Clean Guided | Advanced mode segmented switch
+                let seg_w = ui.available_width();
+                let btn_w = ((seg_w - 6.0) / 2.0).max(60.0);
+                Frame::new()
+                    .fill(BG_INPUT)
+                    .stroke(Stroke::new(1.0, BORDER))
+                    .corner_radius(CornerRadius::same(8))
+                    .inner_margin(Margin::same(3))
+                    .show(ui, |ui| {
+                        ui.horizontal(|ui| {
+                            ui.spacing_mut().item_spacing.x = 2.0;
+                            for (mode, lbl) in
+                                [(UiMode::Guided, "Guided"), (UiMode::Advanced, "Advanced")]
+                            {
+                                let active = self.ui_mode == mode;
+                                let (fill, fg) = if active {
+                                    (ACCENT_BG, ACCENT_LIGHT)
+                                } else {
+                                    (Color32::TRANSPARENT, TEXT_SECONDARY)
+                                };
+                                let btn = egui::Button::new(
+                                    RichText::new(lbl).size(12.0).strong().color(fg),
+                                )
+                                .fill(fill)
+                                .stroke(if active {
+                                    Stroke::new(1.0, ACCENT.linear_multiply(0.6))
+                                } else {
+                                    Stroke::NONE
+                                })
+                                .corner_radius(CornerRadius::same(6))
+                                .min_size(Vec2::new(btn_w - 4.0, 26.0));
+                                if ui.add(btn).clicked() {
+                                    self.ui_mode = mode;
+                                    if self.current_page == Page::Settings {
+                                        self.current_page = Page::Setup;
+                                    }
+                                }
+                            }
+                        });
+                    });
+
+                ui.add_space(14.0);
+
+                if self.ui_mode == UiMode::Guided {
+                    let in_settings = self.current_page == Page::Settings;
+                    for step in WizardStep::ALL {
+                        let done = match step {
+                            WizardStep::Start => self.layout().is_some(),
+                            WizardStep::Recipe => self.wizard_recipe.primary_llm_id.is_some(),
+                            WizardStep::Install => home_ready,
+                            WizardStep::Launch => home_ready,
+                        };
+                        let enabled = match step {
+                            WizardStep::Start => true,
+                            WizardStep::Recipe | WizardStep::Install => self.layout().is_some(),
+                            WizardStep::Launch => setup_done || home_ready,
+                        };
+                        let selected = !in_settings && self.wizard_step == step;
+                        if self.nav_custom_row(
+                            ui,
+                            Some(step.number()),
+                            step.title(),
+                            step.subtitle(),
+                            Some(done),
+                            enabled,
+                            selected,
+                        ) {
+                            self.current_page = Page::Setup;
+                            self.wizard_step = step;
+                        }
+                        ui.add_space(4.0);
+                    }
+                } else {
+                    self.nav_step_row(ui, Page::Setup, Some(setup_done), true);
+                    ui.add_space(4.0);
+                    self.nav_step_row(ui, Page::Models, Some(models_done), r.drive_ok);
+                    ui.add_space(4.0);
+                    self.nav_step_row(ui, Page::Voice, Some(voice_count > 0), r.drive_ok);
+                    ui.add_space(4.0);
+                    self.nav_step_row(ui, Page::Home, Some(home_ready), setup_done);
+                }
 
                 ui.add_space(12.0);
                 ui.separator();
@@ -251,7 +365,32 @@ impl App {
     }
 
     fn nav_step_row(&mut self, ui: &mut Ui, page: Page, done: Option<bool>, enabled: bool) {
-        let selected = self.current_page == page;
+        let selected = self.current_page == page
+            && (self.ui_mode == UiMode::Advanced || page == Page::Settings);
+        if self.nav_custom_row(
+            ui,
+            page.step_number(),
+            page.title(),
+            page.nav_subtitle(),
+            done,
+            enabled,
+            selected,
+        ) {
+            self.current_page = page;
+        }
+    }
+
+    #[allow(clippy::too_many_arguments)]
+    fn nav_custom_row(
+        &self,
+        ui: &mut Ui,
+        step_num: Option<&str>,
+        title: &str,
+        subtitle: &str,
+        done: Option<bool>,
+        enabled: bool,
+        selected: bool,
+    ) -> bool {
         let height = 46.0;
         let sense = if enabled {
             egui::Sense::click()
@@ -278,10 +417,9 @@ impl App {
             );
         }
 
-        // Left circular step badge (or subtle dot for Settings)
         let circle_center = rect.left_center() + Vec2::new(20.0, 0.0);
         let radius = 11.0;
-        if let Some(num) = page.step_number() {
+        if let Some(num) = step_num {
             let is_done = done == Some(true);
             let (circle_fill, circle_stroke, glyph, glyph_color) = if !enabled {
                 (
@@ -331,25 +469,23 @@ impl App {
         painter.text(
             rect.left_top() + Vec2::new(40.0, 8.0),
             egui::Align2::LEFT_TOP,
-            page.title(),
+            title,
             egui::FontId::proportional(13.5),
             title_color,
         );
         painter.text(
             rect.left_top() + Vec2::new(40.0, 26.0),
             egui::Align2::LEFT_TOP,
-            page.nav_subtitle(),
+            subtitle,
             egui::FontId::proportional(10.5),
             sub_color,
         );
 
         if !enabled {
             resp.on_hover_text("Complete the previous step first.");
-            return;
+            return false;
         }
-        if resp.clicked() {
-            self.current_page = page;
-        }
+        resp.clicked()
     }
 
     // ----------------------------------------------------------------
@@ -490,27 +626,54 @@ impl App {
                 let panel_w = ui.available_width();
                 // 28px left + 28px right padding + 14px scrollbar gutter.
                 let content_w = (panel_w - 70.0).clamp(260.0, 920.0);
-                let (title, subtitle) = match self.current_page {
-                    Page::Setup => (
-                        "Setup",
-                        "Choose your USB drive, what it's for, and install the engine.",
-                    ),
-                    Page::Models => (
-                        "Models",
-                        "Pick a starter bundle or download individual AI models.",
-                    ),
-                    Page::Voice => (
-                        "Voice & Audio",
-                        "Optional local speech recognition, text-to-speech, and Home Assistant tool routing.",
-                    ),
-                    Page::Home => (
-                        "Launch",
-                        "Review your stick and open the launcher when you're ready.",
-                    ),
-                    Page::Settings => (
+                let in_settings = self.current_page == Page::Settings;
+                let (title, subtitle) = if in_settings {
+                    (
                         "Settings",
                         "Download concurrency, catalog source, and model license preferences.",
-                    ),
+                    )
+                } else if self.ui_mode == UiMode::Guided {
+                    match self.wizard_step {
+                        WizardStep::Start => (
+                            "Guided Installer",
+                            "Tell us what you're building and where it will run — we'll assemble the right recipe.",
+                        ),
+                        WizardStep::Recipe => (
+                            "Your Recipe",
+                            "Required parts are pre-selected for your hardware. Toggle optional add-ons and compare trade-offs.",
+                        ),
+                        WizardStep::Install => (
+                            "Review & Install",
+                            "Everything in your recipe ready to install onto your USB drive in one click.",
+                        ),
+                        WizardStep::Launch => (
+                            "Launch",
+                            "Review your stick and open the launcher when you're ready.",
+                        ),
+                    }
+                } else {
+                    match self.current_page {
+                        Page::Setup => (
+                            "Setup",
+                            "Choose your USB drive, what it's for, and install the engine.",
+                        ),
+                        Page::Models => (
+                            "Models",
+                            "Pick a starter bundle or download individual AI models.",
+                        ),
+                        Page::Voice => (
+                            "Voice & Audio",
+                            "Optional local speech recognition, text-to-speech, and Home Assistant tool routing.",
+                        ),
+                        Page::Home => (
+                            "Launch",
+                            "Review your stick and open the launcher when you're ready.",
+                        ),
+                        Page::Settings => (
+                            "Settings",
+                            "Download concurrency, catalog source, and model license preferences.",
+                        ),
+                    }
                 };
 
                 egui::ScrollArea::vertical()
@@ -532,7 +695,9 @@ impl App {
                                                 .strong()
                                                 .color(TEXT_PRIMARY),
                                         );
-                                        if self.current_page == Page::Models {
+                                        if self.ui_mode == UiMode::Advanced
+                                            && self.current_page == Page::Models
+                                        {
                                             ui.with_layout(
                                                 Layout::right_to_left(Align::Center),
                                                 |ui| {
@@ -576,12 +741,23 @@ impl App {
                                     );
                                     ui.add_space(18.0);
 
-                                    match self.current_page {
-                                        Page::Setup => self.render_page_setup(ui),
-                                        Page::Models => self.render_page_models(ui),
-                                        Page::Voice => self.render_page_voice(ui),
-                                        Page::Home => self.render_page_launch(ui),
-                                        Page::Settings => self.render_page_settings(ui),
+                                    if in_settings {
+                                        self.render_page_settings(ui);
+                                    } else if self.ui_mode == UiMode::Guided {
+                                        match self.wizard_step {
+                                            WizardStep::Start => self.render_wizard_start(ui),
+                                            WizardStep::Recipe => self.render_wizard_recipe(ui),
+                                            WizardStep::Install => self.render_wizard_install(ui),
+                                            WizardStep::Launch => self.render_page_launch(ui),
+                                        }
+                                    } else {
+                                        match self.current_page {
+                                            Page::Setup => self.render_page_setup(ui),
+                                            Page::Models => self.render_page_models(ui),
+                                            Page::Voice => self.render_page_voice(ui),
+                                            Page::Home => self.render_page_launch(ui),
+                                            Page::Settings => self.render_page_settings(ui),
+                                        }
                                     }
                                     ui.add_space(16.0);
                                 });
@@ -617,7 +793,7 @@ impl App {
         (ours > active).then(|| (current.active, compiled_version().to_string()))
     }
 
-    fn render_update_banner(&mut self, ui: &mut Ui) {
+    pub(crate) fn render_update_banner(&mut self, ui: &mut Ui) {
         let Some((active, newer)) = self.drive_update_available() else {
             return;
         };
@@ -660,7 +836,7 @@ impl App {
         ui.add_space(16.0);
     }
 
-    fn render_drive_card(&mut self, ui: &mut Ui) {
+    pub(crate) fn render_drive_card(&mut self, ui: &mut Ui) {
         let (badge_txt, badge_fg, badge_bg) = match self.layout() {
             None => ("Not selected".to_string(), TEXT_MUTED, BG_ROW),
             Some(l) if !l.root().exists() => ("Path not found".to_string(), DANGER, DANGER_BG),
@@ -974,7 +1150,7 @@ impl App {
         );
     }
 
-    fn render_inline_engine_progress(&self, ui: &mut Ui) {
+    pub(crate) fn render_inline_engine_progress(&self, ui: &mut Ui) {
         let snapshot = self.engine_progress.lock().unwrap().clone();
         let Some(prog) = snapshot else {
             return;
@@ -1042,7 +1218,7 @@ impl App {
         }
     }
 
-    fn render_queue_card(&mut self, ui: &mut Ui) {
+    pub(crate) fn render_queue_card(&mut self, ui: &mut Ui) {
         let items = self.queue.snapshot();
         if items.is_empty() {
             return;
@@ -1609,7 +1785,7 @@ impl App {
     // Step 3 · Voice
     // ----------------------------------------------------------------
 
-    fn spawn_voice_job<F>(&mut self, label: &str, work: F)
+    pub(crate) fn spawn_voice_job<F>(&mut self, label: &str, work: F)
     where
         F: FnOnce(std::sync::mpsc::Sender<Job>, Arc<std::sync::Mutex<Option<EngineJobProgress>>>)
             + Send
@@ -2735,6 +2911,46 @@ mod tests {
             ui_kit::apply_theme(&ctx);
 
             let mut app = App::new(Some(tmp.path().to_path_buf()));
+
+            // 1. Verify all 4 Guided Mode steps (across Home Assistant Pi 4 & Chat on the Go)
+            for (profile, hw) in [
+                (DriveProfile::HomeAssistant, RamPreviewTarget::Pi4_4Gb),
+                (DriveProfile::ChatOnTheGo, RamPreviewTarget::ThisHost),
+                (DriveProfile::MimirMeetings, RamPreviewTarget::ThisHost),
+                (DriveProfile::AllInOne, RamPreviewTarget::Pi5_8Gb),
+            ] {
+                app.ui_mode = UiMode::Guided;
+                app.current_page = Page::Setup;
+                app.drive_profile = profile;
+                app.ram_preview = hw;
+                app.sync_wizard_recipe_defaults();
+                for step in WizardStep::ALL {
+                    app.wizard_step = step;
+                    let mut raw = egui::RawInput {
+                        screen_rect: Some(egui::Rect::from_min_size(
+                            egui::Pos2::ZERO,
+                            egui::vec2(vw, vh),
+                        )),
+                        ..Default::default()
+                    };
+                    let mut output = None;
+                    for _ in 0..2 {
+                        let out = ctx.run_ui(raw.take(), |ui| {
+                            app.render_nav_rail(ui);
+                            app.render_bottom_bar_and_log(ui);
+                            app.render_main(ui);
+                        });
+                        output = Some(out);
+                    }
+                    let label = format!("Guided/{}/{}", profile.id(), step.title());
+                    for clipped in &output.unwrap().shapes {
+                        check_shape_sanity(&clipped.shape, vw, &label);
+                    }
+                }
+            }
+
+            // 2. Verify all 5 Advanced Mode pages
+            app.ui_mode = UiMode::Advanced;
             for page in pages {
                 app.current_page = page;
                 let mut raw = egui::RawInput {
@@ -2744,7 +2960,6 @@ mod tests {
                     )),
                     ..Default::default()
                 };
-                // Run two frames so egui layout converges.
                 let mut output = None;
                 for _ in 0..2 {
                     let out = ctx.run_ui(raw.take(), |ui| {

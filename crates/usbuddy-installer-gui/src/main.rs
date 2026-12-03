@@ -10,6 +10,9 @@
 
 mod ui_kit;
 mod views;
+mod wizard;
+
+use crate::wizard::{UiMode, WizardRecipe, WizardStep};
 
 use std::{
     collections::VecDeque,
@@ -644,6 +647,9 @@ struct App {
     engines: Vec<EngineStatus>,
     memory: MemorySnapshot,
     current_page: Page,
+    ui_mode: UiMode,
+    wizard_step: WizardStep,
+    wizard_recipe: WizardRecipe,
     log_open: bool,
     selected_preset_id: Option<String>,
     // Optional headless-style visual capture stepper (`--debug-screenshots`).
@@ -713,6 +719,9 @@ impl App {
             engines: Vec::new(),
             memory,
             current_page: Page::Home,
+            ui_mode: UiMode::Guided,
+            wizard_step: WizardStep::Start,
+            wizard_recipe: WizardRecipe::default(),
             log_open: false,
             selected_preset_id: None,
             screenshot_dir: None,
@@ -750,6 +759,7 @@ impl App {
         if me.catalog.is_none() {
             me.load_bundled_catalog_in_memory();
         }
+        me.sync_wizard_recipe_defaults();
         // Start on the first incomplete wizard step.
         let r = me.readiness();
         me.current_page = if !(r.drive_ok && r.engine_ok && r.runtime_ok) {
