@@ -1,9 +1,9 @@
 {
   "domain": "usbuddy",
-  "name": "USBuddy Local AI (Experimental)",
+  "name": "USBuddy Local AI",
   "codeowners": ["@skullzarmy"],
   "config_flow": true,
-  "documentation": "https://github.com/skullzarmy/USBuddy/blob/main/docs/HOME-ASSISTANT.md",
+  "documentation": "https://skullzarmy.github.io/USBuddy/docs/home-assistant",
   "iot_class": "local_polling",
   "issue_tracker": "https://github.com/skullzarmy/USBuddy/issues",
   "requirements": [],

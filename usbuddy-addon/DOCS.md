@@ -1,4 +1,4 @@
-# USBuddy Local AI (Experimental)
+# USBuddy Local AI
 
 Runs `usbuddy-runtime` directly off your mounted USBuddy USB stick inside Home Assistant OS, exposing:
 
@@ -13,4 +13,4 @@ Runs `usbuddy-runtime` directly off your mounted USBuddy USB stick inside Home A
 3. Add the built-in **Ollama** integration pointing at `http://localhost:8765` (or the add-on hostname).
 4. Add the built-in **Wyoming Protocol** integration twice: port `10300` for STT and port `10200` for TTS.
 
-Full guide: [docs/HOME-ASSISTANT.md](https://github.com/skullzarmy/USBuddy/blob/main/docs/HOME-ASSISTANT.md)
+Full guide: [Home Assistant Documentation](https://skullzarmy.github.io/USBuddy/docs/home-assistant)
