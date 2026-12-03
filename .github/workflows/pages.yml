@@ -13,6 +13,8 @@ on:
     paths:
       - 'site/**'
       - 'docs/**'
+      - 'CONTRIBUTING.md'
+      - 'SECURITY.md'
       - 'fixtures/catalog/official.catalog.json'
       - 'crates/usbuddy-core/src/voice.rs'
       - 'assets/icon.png'

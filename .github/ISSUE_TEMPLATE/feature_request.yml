@@ -1,0 +1,36 @@
+name: Feature Request
+description: Propose a new feature, catalog model, or workflow improvement
+labels: ["enhancement"]
+body:
+  - type: dropdown
+    id: area
+    attributes:
+      label: Area
+      options:
+        - Portable Chat on the Go
+        - Home Assistant / Local Voice
+        - Editor Bridge / MCP
+        - Model or Voice Catalog
+        - Installer (Guided / Advanced / CLI / TUI)
+        - Security / Verification / Docs
+    validations:
+      required: true
+  - type: textarea
+    id: problem
+    attributes:
+      label: What problem are you trying to solve?
+      description: Describe the workflow or limitation you ran into.
+    validations:
+      required: true
+  - type: textarea
+    id: proposal
+    attributes:
+      label: Proposed solution
+      description: How should this work? If requesting a catalog model, include the Hugging Face GGUF URL, approximate size, and SPDX license.
+    validations:
+      required: true
+  - type: textarea
+    id: constraints
+    attributes:
+      label: Footprint / portability considerations
+      description: Does this affect drive layout, RAM budget, offline-by-default behavior, or host footprint?

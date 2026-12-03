@@ -82,17 +82,12 @@ Prefer a terminal? `usbuddy-installer-cli` and `usbuddy-installer-tui` share the
 - [Verification](docs/VERIFICATION.md): SHA256SUMS, CycloneDX SBOMs, and SLSA provenance verification for unsigned releases.
 - [Catalog Specification](docs/CATALOG-SPEC.md): `usbuddy.catalog/v1` schema, content profiles, and `mmproj` sidecars (28 curated models in [fixtures/catalog/official.catalog.json](fixtures/catalog/official.catalog.json)).
 
-## Development
+## Contributing & security
 
-```sh
-cargo fmt --all
-cargo clippy --workspace --all-targets -- -D warnings
-cargo test --workspace
-npm --prefix ui/web run lint && npm --prefix ui/web run test
-npm --prefix site run build
-```
+Contributions are welcome. Read [CONTRIBUTING.md](CONTRIBUTING.md) for the workspace layout, scratch-drive development loop, engineering invariants, commit conventions, and pre-PR validation commands.
 
-Project conventions live in [CLAUDE.md](CLAUDE.md). The embedded chat UI in `ui/web/` is compiled into `ui/web/dist/` and bundled into `usbuddy-runtime` via `include_str!`. The GitHub Pages documentation site lives independently in `site/` so site changes never bloat the runtime binary or trigger Rust builds.
+- **Security issues:** Follow the private reporting process in [SECURITY.md](SECURITY.md) rather than opening a public issue.
+- **Community standards:** Participation is governed by the [Code of Conduct](CODE_OF_CONDUCT.md).
 
 ## License
 

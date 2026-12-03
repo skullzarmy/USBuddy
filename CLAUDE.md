@@ -1,15 +1,8 @@
 # CLAUDE.md
 
-This file provides guidance to Claude Code (claude.ai/code) when working with code in this repository.
+Agent-specific working notes for Claude Code when working in this repository.
 
-## Project
-
-USBuddy is a zero-install, portable local LLM that lives on a USB drive. It is **two programs** with opposite constraints that share one Rust core:
-
-- **The installer** — runs once on the host, online, can be heavier (CLI / TUI / GUI).
-- **The runtime** — runs ephemerally from the USB on any host, must be tiny, offline by default, leave no footprint.
-
-Read `README.md` and `docs/ARCHITECTURE.md` for the full design rationale before making structural changes. Several constraints (exFAT layout, shadow-tree `versions/`, yank-safety, mlock / no-swap posture, no auto-updates) are load-bearing and called out in the README — don't quietly relax them.
+Human contributor documentation, workspace layout, local dev commands, engineering invariants, and PR/release rules live in [`CONTRIBUTING.md`](CONTRIBUTING.md), [`README.md`](README.md), and [`docs/ARCHITECTURE.md`](docs/ARCHITECTURE.md). Read `CONTRIBUTING.md` first before making structural changes — those constraints (exFAT layout, shadow-tree `versions/`, yank-safety, mlock / no-swap posture, no auto-updates, no Electron/Tauri/WebView deps) are load-bearing.
 
 ## Workspace layout
 

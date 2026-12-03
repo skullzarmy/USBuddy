@@ -34,14 +34,22 @@ const DOC_MAP = {
   'CATALOG-SPEC.md': 'catalog-spec',
 };
 
+const ROOT_DOC_MAP = {
+  'CONTRIBUTING.md': 'contributing',
+  'SECURITY.md': 'security',
+};
+
+const ROOT_GITHUB_FILES = new Set(['README.md', 'LICENSE', 'NOTICE', 'CODE_OF_CONDUCT.md']);
+
 function ensureDir(dir) {
   fs.mkdirSync(dir, { recursive: true });
 }
 
-function rewriteDocLinks(markdown) {
-  // Rewrite markdown links inside ../docs/*.md so they work cleanly in VitePress:
-  // - Sibling doc links like `VERIFICATION.md#section` -> `./verification#section`
-  // - Repo links like `../schemas/catalog.schema.json` -> GitHub blob URL
+function rewriteDocLinks(markdown, { isRootDoc = false } = {}) {
+  // Rewrite markdown links so both GitHub and VitePress resolve cleanly with zero dead links:
+  // - Doc references (`VERIFICATION.md#section`, `docs/ARCHITECTURE.md`) -> `/docs/<slug>#section`
+  // - Root community doc references (`CONTRIBUTING.md`, `SECURITY.md`) -> `/docs/<slug>`
+  // - Repo links (`../schemas/...`, `LICENSE`, `CODE_OF_CONDUCT.md`) -> GitHub blob URL
   return markdown.replace(/\]\(([^)]+)\)/g, (full, target) => {
     if (
       target.startsWith('http://') ||
@@ -55,16 +63,24 @@ function rewriteDocLinks(markdown) {
     const [rawPath, hash = ''] = target.split('#');
     const suffix = hash ? `#${hash}` : '';
 
-    // Check direct sibling doc references (`FOOTPRINT.md`, `./ARCHITECTURE.md`, `docs/VERIFICATION.md`)
+    // Check canonical doc references (`FOOTPRINT.md`, `./ARCHITECTURE.md`, `docs/VERIFICATION.md`)
     const baseName = path.basename(rawPath);
     if (DOC_MAP[baseName] && !rawPath.includes('extensions/')) {
       return `](/docs/${DOC_MAP[baseName]}${suffix})`;
+    }
+    if (ROOT_DOC_MAP[baseName]) {
+      return `](/docs/${ROOT_DOC_MAP[baseName]}${suffix})`;
     }
 
     // Rewrite relative parent repo paths (`../schemas/...`, `../integrations/...`) to GitHub
     if (rawPath.startsWith('../')) {
       const repoRel = rawPath.replace(/^\.\.\//, '');
       return `](${REPO_BLOB}/${repoRel}${suffix})`;
+    }
+
+    // Rewrite root-doc links to repo root files (`README.md`, `LICENSE`, `CODE_OF_CONDUCT.md`)
+    if (isRootDoc && ROOT_GITHUB_FILES.has(rawPath)) {
+      return `](${REPO_BLOB}/${rawPath}${suffix})`;
     }
 
     return full;
@@ -88,6 +104,18 @@ function syncDocs() {
     fs.writeFileSync(path.join(outDocsDir, `${slug}.md`), transformed, 'utf8');
     count += 1;
   }
+
+  for (const [fileName, slug] of Object.entries(ROOT_DOC_MAP)) {
+    const srcPath = path.join(REPO_ROOT, fileName);
+    if (!fs.existsSync(srcPath)) {
+      throw new Error(`Expected canonical root doc missing: ${srcPath}`);
+    }
+    const raw = fs.readFileSync(srcPath, 'utf8');
+    const transformed = rewriteDocLinks(raw, { isRootDoc: true });
+    fs.writeFileSync(path.join(outDocsDir, `${slug}.md`), transformed, 'utf8');
+    count += 1;
+  }
+
   return count;
 }
 

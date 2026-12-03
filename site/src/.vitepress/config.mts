@@ -55,6 +55,13 @@ export default defineConfig({
           { text: 'Catalog Specification', link: '/docs/catalog-spec' },
         ],
       },
+      {
+        text: 'Project & Community',
+        items: [
+          { text: 'Contributing', link: '/docs/contributing' },
+          { text: 'Security Policy', link: '/docs/security' },
+        ],
+      },
     ],
     search: {
       provider: 'local',
@@ -66,6 +73,9 @@ export default defineConfig({
       pattern: ({ filePath }) => {
         if (filePath.startsWith('docs/')) {
           const slug = filePath.replace(/^docs\//, '').replace(/\.md$/, '');
+          if (slug === 'contributing' || slug === 'security') {
+            return `https://github.com/skullzarmy/USBuddy/edit/main/${slug.toUpperCase()}.md`;
+          }
           return `https://github.com/skullzarmy/USBuddy/edit/main/docs/${slug.toUpperCase()}.md`;
         }
         return `https://github.com/skullzarmy/USBuddy/edit/main/site/src/${filePath}`;
