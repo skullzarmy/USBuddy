@@ -2,7 +2,7 @@
   "config": {
     "step": {
       "user": {
-        "title": "Connect to USBuddy Local AI (Experimental)",
+        "title": "Connect to USBuddy Local AI",
         "description": "Enter your USBuddy runtime URL to unlock System-1 Decisions (Laya / Liquid d1-omni) and automatic Whistle STT keyword syncing.",
         "data": {
           "url": "USBuddy URL (e.g. http://127.0.0.1:8765)"

@@ -1,8 +1,9 @@
-name: USBuddy Local AI (Experimental)
+name: USBuddy Local AI
 version: "0.1.5"
 slug: usbuddy
-description: "[Experimental] Plug-and-play local LLM (Ollama + OpenAI) and Wyoming Voice (Whistle/Whisper STT + Piper/Kokoro TTS) off your USBuddy USB stick"
-url: https://github.com/skullzarmy/USBuddy/blob/main/docs/HOME-ASSISTANT.md
+stage: experimental
+description: Local LLM (Ollama + OpenAI) and Wyoming Voice off your USBuddy stick
+url: https://skullzarmy.github.io/USBuddy/docs/home-assistant
 arch:
   - aarch64
   - amd64
