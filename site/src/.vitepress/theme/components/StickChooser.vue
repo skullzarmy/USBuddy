@@ -214,7 +214,7 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
 }
 
 .chooser-tab.active {
-  background: rgba(59, 130, 246, 0.14);
+  background: rgba(91, 140, 255, 0.14);
   border-color: var(--vp-c-brand-1);
   color: var(--vp-c-text-1);
 }

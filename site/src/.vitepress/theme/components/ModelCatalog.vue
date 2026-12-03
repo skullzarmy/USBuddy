@@ -325,7 +325,7 @@ function rolePillClass(role: string): string {
 }
 
 .cat-tab.active {
-  background: rgba(59, 130, 246, 0.16);
+  background: rgba(91, 140, 255, 0.14);
   border-color: var(--vp-c-brand-1);
   color: var(--vp-c-text-1);
 }
@@ -367,9 +367,9 @@ function rolePillClass(role: string): string {
 }
 
 .filter-chip.active {
-  background: rgba(59, 130, 246, 0.16);
+  background: rgba(91, 140, 255, 0.14);
   border-color: var(--vp-c-brand-1);
-  color: #60a5fa;
+  color: var(--vp-c-brand-1);
 }
 
 .count-label {
