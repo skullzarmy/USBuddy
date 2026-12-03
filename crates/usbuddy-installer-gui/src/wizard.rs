@@ -1682,9 +1682,9 @@ fn render_choice_row(
     let inner_w = (ui.available_width() - 30.0).max(180.0);
     let fill = if selected { BG_ROW_SELECTED } else { BG_ROW };
     let stroke = if selected {
-        Stroke::new(1.5, ACCENT)
+        Stroke::new(1.5_f32, ACCENT)
     } else {
-        Stroke::new(1.0, BORDER)
+        Stroke::new(1.0_f32, BORDER)
     };
     let frame_resp = Frame::new()
         .fill(fill)

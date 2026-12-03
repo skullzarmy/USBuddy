@@ -78,34 +78,34 @@ pub fn apply_theme(ctx: &egui::Context) {
     visuals.window_fill = BG_CARD;
     visuals.extreme_bg_color = BG_INPUT;
     visuals.faint_bg_color = BG_ROW;
-    visuals.window_stroke = Stroke::new(1.0, BORDER);
+    visuals.window_stroke = Stroke::new(1.0_f32, BORDER);
     visuals.window_corner_radius = CornerRadius::same(12);
 
     visuals.widgets.noninteractive.bg_fill = BG_CARD;
     visuals.widgets.noninteractive.weak_bg_fill = BG_CARD;
-    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0, BORDER);
-    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.noninteractive.bg_stroke = Stroke::new(1.0_f32, BORDER);
+    visuals.widgets.noninteractive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
 
     visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x1E, 0x29, 0x3B);
     visuals.widgets.inactive.weak_bg_fill = BG_ROW;
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0, BORDER_STRONG);
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, BORDER_STRONG);
+    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x28, 0x35, 0x4A);
     visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x22, 0x2D, 0x40);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0, Color32::from_rgb(0x47, 0x55, 0x69));
-    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0, TEXT_PRIMARY);
+    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x47, 0x55, 0x69));
+    visuals.widgets.hovered.fg_stroke = Stroke::new(1.0_f32, TEXT_PRIMARY);
     visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
 
     visuals.widgets.active.bg_fill = ACCENT;
     visuals.widgets.active.weak_bg_fill = ACCENT;
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0, ACCENT_LIGHT);
-    visuals.widgets.active.fg_stroke = Stroke::new(1.0, Color32::WHITE);
+    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, ACCENT_LIGHT);
+    visuals.widgets.active.fg_stroke = Stroke::new(1.0_f32, Color32::WHITE);
     visuals.widgets.active.corner_radius = CornerRadius::same(8);
 
     visuals.selection.bg_fill = ACCENT_BG;
-    visuals.selection.stroke = Stroke::new(1.0, ACCENT);
+    visuals.selection.stroke = Stroke::new(1.0_f32, ACCENT);
     visuals.hyperlink_color = ACCENT_LIGHT;
     visuals.override_text_color = Some(TEXT_PRIMARY);
     ctx.set_visuals(visuals);
@@ -158,7 +158,7 @@ pub fn section_card<R>(
     let inner_w = (outer_w - 42.0).max(198.0);
     Frame::new()
         .fill(BG_CARD)
-        .stroke(Stroke::new(1.0, BORDER))
+        .stroke(Stroke::new(1.0_f32, BORDER))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(20, 16))
         .show(ui, |ui| {
@@ -201,9 +201,9 @@ pub fn list_row<R>(ui: &mut Ui, highlight: bool, body: impl FnOnce(&mut Ui) -> R
     let inner_w = (ui.available_width() - 30.0).max(180.0);
     let fill = if highlight { BG_ROW_SELECTED } else { BG_ROW };
     let stroke = if highlight {
-        Stroke::new(1.0, ACCENT)
+        Stroke::new(1.0_f32, ACCENT)
     } else {
-        Stroke::new(1.0, Color32::from_rgb(0x20, 0x2A, 0x3C))
+        Stroke::new(1.0_f32, Color32::from_rgb(0x20, 0x2A, 0x3C))
     };
     Frame::new()
         .fill(fill)
@@ -244,7 +244,7 @@ pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
             rect,
             CornerRadius::same(11),
             bg,
-            Stroke::new(1.0, fg.linear_multiply(0.4)),
+            Stroke::new(1.0_f32, fg.linear_multiply(0.4)),
             egui::StrokeKind::Inside,
         );
         let text_pos = rect.center() - galley.size() * 0.5;
@@ -270,9 +270,9 @@ pub fn micro_chip(ui: &mut Ui, text: &str, fg: Color32) {
 /// Selectable pill filter chip for category / role filters.
 pub fn filter_chip(ui: &mut Ui, label: &str, selected: bool) -> Response {
     let (fill, stroke, text_color) = if selected {
-        (ACCENT_BG, Stroke::new(1.0, ACCENT), ACCENT_LIGHT)
+        (ACCENT_BG, Stroke::new(1.0_f32, ACCENT), ACCENT_LIGHT)
     } else {
-        (BG_ROW, Stroke::new(1.0, BORDER), TEXT_SECONDARY)
+        (BG_ROW, Stroke::new(1.0_f32, BORDER), TEXT_SECONDARY)
     };
     ui.add(
         egui::Button::new(RichText::new(label).size(12.0).color(text_color))
@@ -312,7 +312,7 @@ pub fn secondary_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
         enabled,
         egui::Button::new(RichText::new(label).size(13.0).color(fg))
             .fill(BG_ROW)
-            .stroke(Stroke::new(1.0, BORDER_STRONG))
+            .stroke(Stroke::new(1.0_f32, BORDER_STRONG))
             .corner_radius(CornerRadius::same(8))
             .min_size(Vec2::new(0.0, 34.0)),
     )
@@ -321,11 +321,11 @@ pub fn secondary_button(ui: &mut Ui, enabled: bool, label: &str) -> Response {
 /// Compact inline action button for rows (`Download`, `Use`, `Install`).
 pub fn row_action_button(ui: &mut Ui, enabled: bool, primary: bool, label: &str) -> Response {
     let (fill, stroke, fg) = if !enabled {
-        (BG_INPUT, Stroke::new(1.0, BORDER), TEXT_MUTED)
+        (BG_INPUT, Stroke::new(1.0_f32, BORDER), TEXT_MUTED)
     } else if primary {
-        (ACCENT_BG, Stroke::new(1.0, ACCENT), ACCENT_LIGHT)
+        (ACCENT_BG, Stroke::new(1.0_f32, ACCENT), ACCENT_LIGHT)
     } else {
-        (CHIP_BG, Stroke::new(1.0, BORDER_STRONG), TEXT_PRIMARY)
+        (CHIP_BG, Stroke::new(1.0_f32, BORDER_STRONG), TEXT_PRIMARY)
     };
     ui.add_enabled(
         enabled,
@@ -343,7 +343,7 @@ pub fn ghost_remove_button(ui: &mut Ui, enabled: bool, hover: &str) -> Response 
         enabled,
         egui::Button::new(RichText::new("×").size(14.0).color(TEXT_SECONDARY))
             .fill(Color32::TRANSPARENT)
-            .stroke(Stroke::new(1.0, BORDER))
+            .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(CornerRadius::same(6))
             .min_size(Vec2::new(26.0, 26.0)),
     )
@@ -393,9 +393,9 @@ pub fn selectable_tile(
 ) -> Response {
     let fill = if selected { BG_ROW_SELECTED } else { BG_ROW };
     let stroke = if selected {
-        Stroke::new(1.5, ACCENT)
+        Stroke::new(1.5_f32, ACCENT)
     } else {
-        Stroke::new(1.0, BORDER)
+        Stroke::new(1.0_f32, BORDER)
     };
     let clean_title = if badge_text.is_some() {
         title.trim_end_matches(" (Experimental)")

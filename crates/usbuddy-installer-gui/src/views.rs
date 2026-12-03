@@ -178,7 +178,7 @@ impl App {
             .frame(
                 Frame::new()
                     .fill(BG_RAIL)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .stroke(Stroke::new(1.0_f32, BORDER))
                     .inner_margin(Margin::symmetric(14, 18)),
             )
             .show_inside(ui, |ui| {
@@ -210,7 +210,7 @@ impl App {
                 let btn_w = ((seg_w - 6.0) / 2.0).max(60.0);
                 Frame::new()
                     .fill(BG_INPUT)
-                    .stroke(Stroke::new(1.0, BORDER))
+                    .stroke(Stroke::new(1.0_f32, BORDER))
                     .corner_radius(CornerRadius::same(8))
                     .inner_margin(Margin::same(3))
                     .show(ui, |ui| {
@@ -230,7 +230,7 @@ impl App {
                                 )
                                 .fill(fill)
                                 .stroke(if active {
-                                    Stroke::new(1.0, ACCENT.linear_multiply(0.6))
+                                    Stroke::new(1.0_f32, ACCENT.linear_multiply(0.6))
                                 } else {
                                     Stroke::NONE
                                 })
@@ -302,7 +302,7 @@ impl App {
                         |ui| {
                             Frame::new()
                                 .fill(BG_CARD)
-                                .stroke(Stroke::new(1.0, BORDER))
+                                .stroke(Stroke::new(1.0_f32, BORDER))
                                 .corner_radius(CornerRadius::same(9))
                                 .inner_margin(Margin::symmetric(10, 8))
                                 .show(ui, |ui| {
@@ -440,7 +440,7 @@ impl App {
             painter.rect_stroke(
                 rect,
                 CornerRadius::same(9),
-                Stroke::new(1.0, ACCENT.linear_multiply(0.55)),
+                Stroke::new(1.0_f32, ACCENT.linear_multiply(0.55)),
                 egui::StrokeKind::Inside,
             );
         }
@@ -452,18 +452,18 @@ impl App {
             let (circle_fill, circle_stroke, glyph, glyph_color) = if !enabled {
                 (
                     Color32::TRANSPARENT,
-                    Stroke::new(1.0, BORDER),
+                    Stroke::new(1.0_f32, BORDER),
                     num,
                     TEXT_MUTED,
                 )
             } else if is_done {
-                (SUCCESS_BG, Stroke::new(1.2, SUCCESS), "✓", SUCCESS)
+                (SUCCESS_BG, Stroke::new(1.2_f32, SUCCESS), "✓", SUCCESS)
             } else if selected {
                 (ACCENT, Stroke::NONE, num, Color32::WHITE)
             } else {
                 (
                     Color32::TRANSPARENT,
-                    Stroke::new(1.2, BORDER_STRONG),
+                    Stroke::new(1.2_f32, BORDER_STRONG),
                     num,
                     TEXT_SECONDARY,
                 )
@@ -478,7 +478,7 @@ impl App {
             );
         } else {
             let dot_color = if selected { ACCENT_LIGHT } else { TEXT_MUTED };
-            painter.circle_stroke(circle_center, 5.5, Stroke::new(1.5, dot_color));
+            painter.circle_stroke(circle_center, 5.5, Stroke::new(1.5_f32, dot_color));
         }
 
         let title_color = if !enabled {
@@ -535,7 +535,7 @@ impl App {
                 .frame(
                     Frame::new()
                         .fill(BG_INPUT)
-                        .stroke(Stroke::new(1.0, BORDER))
+                        .stroke(Stroke::new(1.0_f32, BORDER))
                         .inner_margin(Margin::symmetric(16, 10)),
                 )
                 .show_inside(ui, |ui| {
@@ -582,7 +582,7 @@ impl App {
                 .frame(
                     Frame::new()
                         .fill(BG_RAIL)
-                        .stroke(Stroke::new(1.0, BORDER))
+                        .stroke(Stroke::new(1.0_f32, BORDER))
                         .inner_margin(Margin::symmetric(16, 5)),
                 )
                 .show_inside(ui, |ui| {
@@ -837,7 +837,7 @@ impl App {
         let inner_w = (outer_w - 34.0).max(200.0);
         Frame::new()
             .fill(WARNING_BG)
-            .stroke(Stroke::new(1.0, WARNING.linear_multiply(0.65)))
+            .stroke(Stroke::new(1.0_f32, WARNING.linear_multiply(0.65)))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::symmetric(16, 12))
             .show(ui, |ui| {
@@ -901,7 +901,7 @@ impl App {
         };
         Frame::new()
             .fill(fill)
-            .stroke(Stroke::new(1.0, stroke_col.linear_multiply(0.75)))
+            .stroke(Stroke::new(1.0_f32, stroke_col.linear_multiply(0.75)))
             .corner_radius(CornerRadius::same(10))
             .inner_margin(Margin::symmetric(16, 12))
             .show(ui, |ui| {
@@ -2603,7 +2603,7 @@ impl App {
         let card_w = ui.available_width().clamp(280.0, 680.0);
         Frame::new()
             .fill(BG_CARD)
-            .stroke(Stroke::new(1.0, BORDER))
+            .stroke(Stroke::new(1.0_f32, BORDER))
             .corner_radius(CornerRadius::same(14))
             .inner_margin(Margin::symmetric(32, 28))
             .show(ui, |ui| {
@@ -2663,7 +2663,7 @@ impl App {
 
                         Frame::new()
                             .fill(BG_INPUT)
-                            .stroke(Stroke::new(1.0, BORDER))
+                            .stroke(Stroke::new(1.0_f32, BORDER))
                             .corner_radius(CornerRadius::same(8))
                             .inner_margin(Margin::symmetric(18, 10))
                             .show(ui, |ui| {

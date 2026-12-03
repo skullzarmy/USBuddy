@@ -169,7 +169,7 @@ if [ ! -x "$BIN" ]; then
   echo "USBuddy: runtime not installed for ${OSDIR}-${ARCHDIR} (expected $BIN)." >&2
   exit 1
 fi
-exec "$BIN" serve --drive "$DIR" --headless --homeassistant --bind "${USBUDDY_BIND:-0.0.0.0:8765}" "$@"
+exec "$BIN" serve --drive "$DIR" --headless --homeassistant --bind "${USBUDDY_BIND:-0.0.0.0}" --port "${USBUDDY_PORT:-8765}" "$@"
 "#;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
