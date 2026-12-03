@@ -111,6 +111,9 @@ struct SeedModel {
     aliases: Vec<String>,
     profile: String,
     license: SeedLicense,
+    /// Optional vision/multimodal projector GGUF path inside `hf_repo`.
+    #[serde(default)]
+    mmproj_path: Option<String>,
     /// If true the entry is emitted with `auth: { type: "hf_token", gate_url }`.
     #[serde(default)]
     gated: bool,
@@ -173,6 +176,16 @@ struct ModelEntry {
     source: CatalogSource,
     #[serde(skip_serializing_if = "Option::is_none")]
     auth: Option<ModelAuth>,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    mmproj: Option<MmprojEntry>,
+}
+
+#[derive(Debug, Serialize)]
+struct MmprojEntry {
+    file_name: String,
+    sha256: String,
+    size_bytes: u64,
+    source: CatalogSource,
 }
 
 #[derive(Debug, Serialize)]
@@ -279,6 +292,7 @@ fn parse_lfs_pointer(text: &str) -> Option<LfsPointer> {
 fn build_catalog(
     seed: SeedFile,
     fetched: BTreeMap<String, LfsPointer>,
+    fetched_mmproj: BTreeMap<String, LfsPointer>,
     license_hashes: BTreeMap<String, String>,
 ) -> Catalog {
     let models = seed
@@ -314,6 +328,28 @@ fn build_catalog(
                 .clone()
                 .or_else(|| license_hashes.get(&m.license.url).cloned())
                 .expect("license hash must be present (override or auto-fetched)");
+            let mmproj = m.mmproj_path.as_ref().map(|mp| {
+                let mp_lfs = fetched_mmproj
+                    .get(&m.id)
+                    .expect("mmproj must be fetched before build_catalog");
+                let mp_file = Path::new(mp)
+                    .file_name()
+                    .and_then(|s| s.to_str())
+                    .unwrap_or(mp)
+                    .to_string();
+                MmprojEntry {
+                    file_name: mp_file,
+                    sha256: mp_lfs.sha256.clone(),
+                    size_bytes: mp_lfs.size,
+                    source: CatalogSource {
+                        kind: "official".into(),
+                        url: format!(
+                            "https://huggingface.co/{}/resolve/{}/{}",
+                            m.hf_repo, m.hf_ref, mp
+                        ),
+                    },
+                }
+            });
             ModelEntry {
                 id: m.id,
                 family_id: m.family_id,
@@ -338,6 +374,7 @@ fn build_catalog(
                     url: source_url,
                 },
                 auth,
+                mmproj,
             }
         })
         .collect();
@@ -425,6 +462,7 @@ fn run_catalog_fetch(
         .user_agent(concat!("usbuddy-xtask/", env!("CARGO_PKG_VERSION")))
         .build()?;
     let mut fetched = BTreeMap::new();
+    let mut fetched_mmproj = BTreeMap::new();
     for model in &seed.models {
         eprintln!(
             "→ fetching LFS pointer for {} from {}/{}@{}",
@@ -441,6 +479,24 @@ fn run_catalog_fetch(
         .with_context(|| format!("model '{}'", model.id))?;
         eprintln!("  sha256={} size={}", lfs.sha256, lfs.size);
         fetched.insert(model.id.clone(), lfs);
+
+        if let Some(mp) = &model.mmproj_path {
+            eprintln!(
+                "→ fetching mmproj LFS pointer for {} from {}/{}@{}",
+                model.id, model.hf_repo, mp, model.hf_ref
+            );
+            let mp_lfs = fetch_lfs_pointer(
+                &client,
+                &hf_base,
+                &model.hf_repo,
+                &model.hf_ref,
+                mp,
+                hf_token.as_deref(),
+            )
+            .with_context(|| format!("model '{}' mmproj", model.id))?;
+            eprintln!("  mmproj sha256={} size={}", mp_lfs.sha256, mp_lfs.size);
+            fetched_mmproj.insert(model.id.clone(), mp_lfs);
+        }
     }
 
     // Hash each unique license URL once. Empty `sha256` in the seed (or a
@@ -470,7 +526,7 @@ fn run_catalog_fetch(
         license_hashes.insert(url.clone(), hex);
     }
 
-    let catalog = build_catalog(seed, fetched, license_hashes);
+    let catalog = build_catalog(seed, fetched, fetched_mmproj, license_hashes);
     let json = serde_json::to_string_pretty(&catalog)? + "\n";
     if let Some(parent) = out_path.parent() {
         fs::create_dir_all(parent)?;

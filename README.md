@@ -102,8 +102,12 @@ are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Models, knowledge & chat features
 
-USBuddy ships a curated catalog covering Qwen 2.5 7B Instruct, Mistral
-7B v0.3, Llama 3.1 8B (gated), Qwen 2.5 Coder 7B, and Dolphin 2.9.4.
+USBuddy ships a curated 24-model catalog covering **Qwen 3.5** (4B / 9B with vision),
+**Gemma 4** (12B & 26B-A4B MoE with vision, Apache-2.0), **Moonshot Kimi**
+(`Kimi-VL-A3B-Thinking` & `Kimi-Linear-48B-A3B`, MIT), **Qwen 3 Coder 30B-A3B**,
+**Devstral Small 2 24B**, **Phi-4 Mini**, **Liquid LFM 2.5 24B-A2B**,
+**DeepSeek R1 distill**, **Dolphin 3.0**, **abliterated/uncensored** variants,
+and **System-1 decision models** (**Laya** & **Liquid d1-omni 600M**).
 Drop any `.gguf` into the drive's `models/` directory and it's
 discovered as a community model. Uncensored models, custom finetunes,
 specialized weights — your stick, your rules. No preachy guardrails.
