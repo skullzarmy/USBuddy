@@ -38,7 +38,10 @@ use usbuddy_core::{
     layout::DriveLayout,
     license::{LicensePrefs, LicenseScope},
     platform::detect_platform,
-    ram::{FitBand, MemorySnapshot, RamEstimateInput, assess_fit, detect_memory},
+    ram::{
+        FitBand, MemorySnapshot, RamDecision, RamEstimateInput, assess_fit, detect_memory,
+        estimate_kv_bytes_per_token_from_size,
+    },
     voice::{
         DriveProfile, DriveProfileConfig, NeedleReplyMode, VoiceEngineKind, VoicePrefs, VoiceRole,
         curated_voice_models, download_voice_model_with_progress,
@@ -411,24 +414,39 @@ impl Page {
     }
 }
 
+fn preview_model_fit(model: &ModelEntry, mem: MemorySnapshot) -> RamDecision {
+    let total_size = model.size_bytes + model.mmproj.as_ref().map_or(0, |mp| mp.size_bytes);
+    assess_fit(
+        mem,
+        RamEstimateInput {
+            model_bytes: total_size,
+            context_tokens: 4_096,
+            kv_bytes_per_token: estimate_kv_bytes_per_token_from_size(total_size),
+            runtime_overhead_bytes: 512 * 1024 * 1024,
+        },
+    )
+}
+
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum ModelCategoryFilter {
     All,
-    Pi4Edge,
-    Daily,
-    KimiMoe,
+    FitsTarget,
+    Chat,
     Coding,
+    Vision,
+    Moe,
     Uncensored,
     SystemOne,
 }
 
 impl ModelCategoryFilter {
-    const ALL: [Self; 7] = [
+    const ALL: [Self; 8] = [
         Self::All,
-        Self::Pi4Edge,
-        Self::Daily,
-        Self::KimiMoe,
+        Self::FitsTarget,
+        Self::Chat,
         Self::Coding,
+        Self::Vision,
+        Self::Moe,
         Self::Uncensored,
         Self::SystemOne,
     ];
@@ -436,36 +454,26 @@ impl ModelCategoryFilter {
     fn label(self) -> &'static str {
         match self {
             Self::All => "All",
-            Self::Pi4Edge => "Pi 4 / 4 GB",
-            Self::Daily => "Daily (8–16 GB)",
-            Self::KimiMoe => "Kimi & MoE",
+            Self::FitsTarget => "Fits target",
+            Self::Chat => "Chat",
             Self::Coding => "Coding",
+            Self::Vision => "Vision",
+            Self::Moe => "MoE",
             Self::Uncensored => "Uncensored",
-            Self::SystemOne => "System-1 / HA",
+            Self::SystemOne => "System-1",
         }
     }
 
-    fn matches(self, m: &ModelEntry) -> bool {
-        const TWO_GB: u64 = 2_000_000_000;
-        const NINE_GB: u64 = 9_000_000_000;
+    fn matches(self, m: &ModelEntry, target_mem: MemorySnapshot) -> bool {
         match self {
             Self::All => true,
-            Self::Pi4Edge => {
-                m.size_bytes <= TWO_GB && !m.capabilities.iter().any(|c| c == "systemone")
-            }
-            Self::Daily => {
-                m.size_bytes > TWO_GB
-                    && m.size_bytes <= NINE_GB
-                    && m.profile == "aligned"
-                    && !m.capabilities.iter().any(|c| c == "systemone")
-            }
-            Self::KimiMoe => {
-                m.id.contains("kimi")
-                    || m.id.contains("a4b")
-                    || m.id.contains("a2b")
-                    || m.id.contains("a3b")
+            Self::FitsTarget => preview_model_fit(m, target_mem).band != FitBand::Red,
+            Self::Chat => {
+                m.profile == "aligned" && !m.capabilities.iter().any(|c| c == "systemone")
             }
             Self::Coding => m.profile == "code" || m.capabilities.iter().any(|c| c == "code"),
+            Self::Vision => m.mmproj.is_some() || m.capabilities.iter().any(|c| c == "vision"),
+            Self::Moe => m.id.contains("a2b") || m.id.contains("a3b") || m.id.contains("a4b"),
             Self::Uncensored => m.profile == "uncensored" || m.profile == "minimally-aligned",
             Self::SystemOne => m.capabilities.iter().any(|c| c == "systemone"),
         }
@@ -1717,7 +1725,7 @@ impl App {
                                     self.voice_target =
                                         VoiceTargetChoice::Single(EngineTarget::LINUX_ARM64);
                                     self.ram_preview = RamPreviewTarget::Pi4_4Gb;
-                                    self.model_category = ModelCategoryFilter::Pi4Edge;
+                                    self.model_category = ModelCategoryFilter::FitsTarget;
                                 }
                                 DriveProfile::ChatOnTheGo | DriveProfile::MimirMeetings => {
                                     self.ram_preview = RamPreviewTarget::ThisHost;
@@ -3342,10 +3350,15 @@ impl App {
                         .desired_width(240.0),
                 );
             });
+            let effective_mem = self.ram_preview.effective_memory(memory);
             ui.add_space(4.0);
             ui.horizontal_wrapped(|ui| {
                 for cat in ModelCategoryFilter::ALL {
-                    let count = catalog.models.iter().filter(|m| cat.matches(m)).count();
+                    let count = catalog
+                        .models
+                        .iter()
+                        .filter(|m| cat.matches(m, effective_mem))
+                        .count();
                     let label = format!("{} ({count})", cat.label());
                     if ui
                         .selectable_label(self.model_category == cat, label)
@@ -3357,7 +3370,6 @@ impl App {
             });
             ui.add_space(8.0);
 
-            let effective_mem = self.ram_preview.effective_memory(memory);
             let query = self.model_search.trim().to_ascii_lowercase();
             let model_col_w = (ui.available_width() - 310.0).max(180.0);
 
@@ -3373,7 +3385,7 @@ impl App {
                     ui.end_row();
 
                     for model in catalog.models.iter().filter(|m| {
-                        self.model_category.matches(m)
+                        self.model_category.matches(m, effective_mem)
                             && (query.is_empty()
                                 || m.display_name.to_ascii_lowercase().contains(&query)
                                 || m.id.to_ascii_lowercase().contains(&query)
@@ -3397,8 +3409,16 @@ impl App {
                         if model.capabilities.iter().any(|c| c == "systemone") {
                             tags.push("system-1");
                         }
-                        if model.mmproj.is_some() {
+                        if model.mmproj.is_some()
+                            || model.capabilities.iter().any(|c| c == "vision")
+                        {
                             tags.push("vision");
+                        }
+                        if model.capabilities.iter().any(|c| c == "audio") {
+                            tags.push("audio");
+                        }
+                        if model.capabilities.iter().any(|c| c == "reasoning") {
+                            tags.push("reasoning");
                         }
                         if model.capabilities.iter().any(|c| c == "code") {
                             tags.push("code");
@@ -3433,22 +3453,27 @@ impl App {
                             model.size_bytes + model.mmproj.as_ref().map_or(0, |mp| mp.size_bytes);
                         ui.label(format_bytes(total_size));
 
-                        let decision = assess_fit(
-                            effective_mem,
-                            RamEstimateInput {
-                                model_bytes: total_size,
-                                context_tokens: 4_096,
-                                kv_bytes_per_token: 65_536,
-                                runtime_overhead_bytes: 512 * 1024 * 1024,
-                            },
-                        );
+                        let decision = preview_model_fit(model, effective_mem);
                         let (color, txt) = match decision.band {
                             FitBand::Green => (egui::Color32::from_rgb(0x4c, 0xaf, 0x50), "OK"),
                             FitBand::Yellow => (egui::Color32::from_rgb(0xff, 0xb3, 0x00), "Tight"),
                             FitBand::Red => (egui::Color32::from_rgb(0xe5, 0x73, 0x73), "Too big"),
                         };
-                        ui.colored_label(color, txt)
-                            .on_hover_text(format!("Fit preview for {}", self.ram_preview.label()));
+                        let headroom_txt = if decision.remaining_bytes >= 0 {
+                            format!("{} headroom", format_bytes(decision.remaining_bytes as u64))
+                        } else {
+                            format!(
+                                "{} over available RAM",
+                                format_bytes((-decision.remaining_bytes) as u64)
+                            )
+                        };
+                        ui.colored_label(color, txt).on_hover_text(format!(
+                            "Est. {} required / {} available ({})\nTarget: {}",
+                            format_bytes(decision.required_bytes),
+                            format_bytes(effective_mem.available_bytes),
+                            headroom_txt,
+                            self.ram_preview.label()
+                        ));
 
                         let installed = installed_files.contains(&model.file_name);
                         // Reflect live queue state in the row so the user

@@ -42,13 +42,41 @@ impl KvCacheType {
 /// Derived from llama.cpp defaults: 128 KiB per token at full precision.
 pub const KV_BYTES_PER_TOKEN_DEFAULT: u64 = 131_072;
 
-/// Minimum host RAM headroom required to avoid the red band, in bytes (1 GiB).
-/// Below this threshold the OS risks swapping model weights to disk, which
-/// is the primary footprint-leak vector on all platforms.
+/// Heuristic pre-download KV-cache bytes/token estimate when the GGUF header
+/// is not yet on disk (e.g. installer catalog preview). Once downloaded,
+/// `usbuddy-runtime` reads the exact `kv_bytes_per_token_f16()` from GGUF.
+pub fn estimate_kv_bytes_per_token_from_size(model_bytes: u64) -> u64 {
+    if model_bytes <= 2_000_000_000 {
+        32_768
+    } else if model_bytes <= 6_000_000_000 {
+        65_536
+    } else {
+        KV_BYTES_PER_TOKEN_DEFAULT
+    }
+}
+
+/// Minimum host RAM headroom required to avoid the red band on 8 GB+ hosts (1 GiB).
+/// On constrained 4 GB SBCs (e.g. Raspberry Pi 4), scales proportionally to 15%
+/// of total RAM (~614 MiB on 4 GB) so sub-1.5 GB edge models fit safely without
+/// risking swap, while 4B+ models are still refused.
 const RED_BAND_HEADROOM_BYTES: i64 = 1_073_741_824;
 
-/// Minimum host RAM headroom for a green band result, in bytes (3 GiB).
+/// Minimum host RAM headroom for a green band result on 8 GB+ hosts (3 GiB).
+/// Scales to 30% of total RAM (~1.2 GiB) on < 8 GB SBCs.
 const YELLOW_BAND_HEADROOM_BYTES: i64 = 3_221_225_472;
+
+const SBC_TOTAL_RAM_THRESHOLD_BYTES: u64 = 8 * 1_073_741_824;
+
+fn headroom_thresholds(snapshot: MemorySnapshot) -> (i64, i64) {
+    if snapshot.total_bytes > 0 && snapshot.total_bytes < SBC_TOTAL_RAM_THRESHOLD_BYTES {
+        let total = snapshot.total_bytes as f64;
+        let red = ((total * 0.15) as i64).min(RED_BAND_HEADROOM_BYTES);
+        let yellow = ((total * 0.30) as i64).min(YELLOW_BAND_HEADROOM_BYTES);
+        (red, yellow)
+    } else {
+        (RED_BAND_HEADROOM_BYTES, YELLOW_BAND_HEADROOM_BYTES)
+    }
+}
 
 #[derive(Debug, Clone, Copy, Serialize)]
 pub struct MemorySnapshot {
@@ -102,9 +130,10 @@ pub fn assess_fit(snapshot: MemorySnapshot, input: RamEstimateInput) -> RamDecis
         remaining_bytes.max(0) as f64 / required_bytes as f64
     };
     let host_headroom_bytes = remaining_bytes;
-    let band = if remaining_bytes < 0 || host_headroom_bytes < RED_BAND_HEADROOM_BYTES {
+    let (red_floor, yellow_floor) = headroom_thresholds(snapshot);
+    let band = if remaining_bytes < 0 || host_headroom_bytes < red_floor {
         FitBand::Red
-    } else if margin_ratio < 0.2 || host_headroom_bytes < YELLOW_BAND_HEADROOM_BYTES {
+    } else if margin_ratio < 0.2 || host_headroom_bytes < yellow_floor {
         FitBand::Yellow
     } else {
         FitBand::Green
@@ -135,9 +164,10 @@ pub fn assess_combined_fit(snapshot: MemorySnapshot, inputs: &[RamEstimateInput]
         remaining_bytes.max(0) as f64 / required_bytes as f64
     };
     let host_headroom_bytes = remaining_bytes;
-    let band = if remaining_bytes < 0 || host_headroom_bytes < RED_BAND_HEADROOM_BYTES {
+    let (red_floor, yellow_floor) = headroom_thresholds(snapshot);
+    let band = if remaining_bytes < 0 || host_headroom_bytes < red_floor {
         FitBand::Red
-    } else if margin_ratio < 0.2 || host_headroom_bytes < YELLOW_BAND_HEADROOM_BYTES {
+    } else if margin_ratio < 0.2 || host_headroom_bytes < yellow_floor {
         FitBand::Yellow
     } else {
         FitBand::Green
@@ -190,5 +220,49 @@ mod tests {
             input,
         );
         assert_eq!(red.band, FitBand::Red);
+    }
+
+    #[test]
+    fn raspberry_pi_4_4gb_allows_sub_2b_and_refuses_4b_plus() {
+        const GIB: u64 = 1_073_741_824;
+        let pi4 = MemorySnapshot {
+            total_bytes: 4 * GIB,
+            available_bytes: (2.9 * GIB as f64) as u64,
+        };
+        // Qwen 3.5 0.8B (532 MB) -> Green
+        let tiny = assess_fit(
+            pi4,
+            RamEstimateInput {
+                model_bytes: 532_517_120,
+                context_tokens: 4_096,
+                kv_bytes_per_token: 32_768,
+                runtime_overhead_bytes: 512 * 1024 * 1024,
+            },
+        );
+        assert_eq!(tiny.band, FitBand::Green);
+
+        // Qwen 3.5 2B (1.28 GB) -> Yellow (or Green), never Red!
+        let two_b = assess_fit(
+            pi4,
+            RamEstimateInput {
+                model_bytes: 1_280_835_840,
+                context_tokens: 4_096,
+                kv_bytes_per_token: 32_768,
+                runtime_overhead_bytes: 512 * 1024 * 1024,
+            },
+        );
+        assert_ne!(two_b.band, FitBand::Red);
+
+        // Qwen 3.5 4B (2.74 GB) -> Red (must refuse on 4 GB Pi 4!)
+        let four_b = assess_fit(
+            pi4,
+            RamEstimateInput {
+                model_bytes: 2_740_937_888,
+                context_tokens: 4_096,
+                kv_bytes_per_token: 65_536,
+                runtime_overhead_bytes: 512 * 1024 * 1024,
+            },
+        );
+        assert_eq!(four_b.band, FitBand::Red);
     }
 }

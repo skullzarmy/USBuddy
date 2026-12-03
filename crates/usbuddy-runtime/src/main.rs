@@ -39,7 +39,7 @@ use usbuddy_core::{
     prompts::{PromptPreset, load_presets},
     ram::{
         FitBand, KvCacheType, RamDecision, RamEstimateInput, assess_combined_fit, assess_fit,
-        detect_memory,
+        detect_memory, estimate_kv_bytes_per_token_from_size,
     },
     session_docs::{SessionDocStore, SessionDocSummary},
     vault::{VaultKey, init_vault, read_secret_file, unlock_vault, write_secret_file},
@@ -828,16 +828,17 @@ fn status_payload(state: &RuntimeState, message: &str) -> RuntimeStatus {
             .iter()
             .zip(catalog_arch_meta.iter())
             .map(|(m, arch)| {
+                let mmproj_bytes = m.mmproj.as_ref().map(|mm| mm.size_bytes).unwrap_or(0);
+                let total_bytes = m.size_bytes.saturating_add(mmproj_bytes);
                 let kv_f16 = arch
                     .as_ref()
                     .map(|a| a.kv_bytes_per_token_f16())
-                    .unwrap_or(FALLBACK_KV_BYTES_PER_TOKEN);
+                    .unwrap_or_else(|| estimate_kv_bytes_per_token_from_size(total_bytes));
                 let kv_bytes_per_token = prefs.kv_cache_type.scaled_kv_bytes_per_token(kv_f16);
-                let mmproj_bytes = m.mmproj.as_ref().map(|mm| mm.size_bytes).unwrap_or(0);
                 assess_fit(
                     memory,
                     RamEstimateInput {
-                        model_bytes: m.size_bytes.saturating_add(mmproj_bytes),
+                        model_bytes: total_bytes,
                         context_tokens: 4_096,
                         kv_bytes_per_token,
                         runtime_overhead_bytes: RUNTIME_OVERHEAD_BYTES,

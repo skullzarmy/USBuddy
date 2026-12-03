@@ -365,6 +365,10 @@ pub fn load_catalog(path: &Path) -> Result<Catalog> {
 #[cfg(test)]
 mod tests {
     use super::load_catalog;
+    use crate::ram::{
+        FitBand, MemorySnapshot, RamEstimateInput, assess_fit,
+        estimate_kv_bytes_per_token_from_size,
+    };
 
     #[test]
     fn loads_fixture_catalog() {
@@ -376,5 +380,78 @@ mod tests {
             "fixture catalog should have at least one model"
         );
         assert!(!catalog.group_by_family().is_empty());
+    }
+
+    #[test]
+    fn pi4_preset_models_fit_4gb_ram_and_catalog_names_have_no_hardware_notes() {
+        const GIB: u64 = 1_073_741_824;
+        let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
+            .join("../../fixtures/catalog/official.catalog.json");
+        let catalog = load_catalog(&root).unwrap();
+
+        for model in &catalog.models {
+            let lower = model.display_name.to_ascii_lowercase();
+            for forbidden in ["pi 4", "sweet spot", "daily driver", "ultra-light"] {
+                assert!(
+                    !lower.contains(forbidden),
+                    "model '{}' display_name '{}' must not hardcode hardware/fit note '{}'",
+                    model.id,
+                    model.display_name,
+                    forbidden
+                );
+            }
+        }
+
+        let pi4 = MemorySnapshot {
+            total_bytes: 4 * GIB,
+            available_bytes: (2.9 * GIB as f64) as u64,
+        };
+        let pi_preset = catalog
+            .stick_presets()
+            .into_iter()
+            .find(|p| p.id == "pi4-ha-8gb")
+            .expect("pi4-ha-8gb preset should exist");
+        for id in &pi_preset.model_ids {
+            let model = catalog
+                .models
+                .iter()
+                .find(|m| &m.id == id)
+                .unwrap_or_else(|| panic!("preset model '{id}' missing from catalog"));
+            let total = model.size_bytes + model.mmproj.as_ref().map_or(0, |mp| mp.size_bytes);
+            let decision = assess_fit(
+                pi4,
+                RamEstimateInput {
+                    model_bytes: total,
+                    context_tokens: 4_096,
+                    kv_bytes_per_token: estimate_kv_bytes_per_token_from_size(total),
+                    runtime_overhead_bytes: 512 * 1024 * 1024,
+                },
+            );
+            assert_ne!(
+                decision.band,
+                FitBand::Red,
+                "pi4-ha-8gb preset model '{}' ({} bytes) must fit 4 GB Pi 4",
+                model.id,
+                total
+            );
+        }
+
+        // Verify 4B+ models are still refused on 4 GB Pi 4.
+        let four_b = catalog
+            .models
+            .iter()
+            .find(|m| m.id == "qwen3.5-4b-q4_k_m")
+            .expect("qwen3.5-4b-q4_k_m should exist");
+        let total = four_b.size_bytes + four_b.mmproj.as_ref().map_or(0, |mp| mp.size_bytes);
+        let decision = assess_fit(
+            pi4,
+            RamEstimateInput {
+                model_bytes: total,
+                context_tokens: 4_096,
+                kv_bytes_per_token: estimate_kv_bytes_per_token_from_size(total),
+                runtime_overhead_bytes: 512 * 1024 * 1024,
+            },
+        );
+        assert_eq!(decision.band, FitBand::Red);
     }
 }

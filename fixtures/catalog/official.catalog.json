@@ -10,7 +10,7 @@
     {
       "id": "qwen3.5-0.8b-q4_k_m",
       "family_id": "qwen3.5-0.8b",
-      "display_name": "Qwen 3.5 0.8B Q4_K_M (Pi 4 / 4 GB Ultra-Light)",
+      "display_name": "Qwen 3.5 0.8B Q4_K_M",
       "version": "1",
       "file_name": "Qwen3.5-0.8B-Q4_K_M.gguf",
       "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
@@ -41,7 +41,7 @@
     {
       "id": "lfm2.5-1.2b-instruct-q4_k_m",
       "family_id": "lfm2.5-1.2b-instruct",
-      "display_name": "Liquid LFM 2.5 1.2B Instruct Q4_K_M (Pi 4 / ARM CPU Fast)",
+      "display_name": "Liquid LFM 2.5 1.2B Instruct Q4_K_M",
       "version": "1",
       "file_name": "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
       "sha256": "b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5",
@@ -71,7 +71,7 @@
     {
       "id": "qwen3-1.7b-q4_k_m",
       "family_id": "qwen3-1.7b",
-      "display_name": "Qwen 3 1.7B Q4_K_M (Pi 4 / 4 GB)",
+      "display_name": "Qwen 3 1.7B Q4_K_M",
       "version": "1",
       "file_name": "Qwen3-1.7B-Q4_K_M.gguf",
       "sha256": "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
@@ -101,7 +101,7 @@
     {
       "id": "qwen3.5-2b-q4_k_m",
       "family_id": "qwen3.5-2b",
-      "display_name": "Qwen 3.5 2B Q4_K_M (Pi 4 / 4 GB Sweet Spot)",
+      "display_name": "Qwen 3.5 2B Q4_K_M",
       "version": "1",
       "file_name": "Qwen3.5-2B-Q4_K_M.gguf",
       "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
@@ -133,7 +133,7 @@
     {
       "id": "qwen3.5-4b-q4_k_m",
       "family_id": "qwen3.5-4b",
-      "display_name": "Qwen 3.5 4B Q4_K_M (Edge / Pi / Vision)",
+      "display_name": "Qwen 3.5 4B Q4_K_M",
       "version": "1",
       "file_name": "Qwen3.5-4B-Q4_K_M.gguf",
       "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
@@ -204,7 +204,7 @@
     {
       "id": "qwen3.5-9b-q4_k_m",
       "family_id": "qwen3.5-9b",
-      "display_name": "Qwen 3.5 9B Q4_K_M (Daily Driver / Vision)",
+      "display_name": "Qwen 3.5 9B Q4_K_M",
       "version": "1",
       "file_name": "Qwen3.5-9B-Q4_K_M.gguf",
       "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
@@ -246,7 +246,7 @@
     {
       "id": "gemma-4-12b-it-q4_k_m",
       "family_id": "gemma-4-12b-it",
-      "display_name": "Gemma 4 12B Instruct Q4_K_M (Vision)",
+      "display_name": "Gemma 4 12B Instruct Q4_K_M",
       "version": "1",
       "file_name": "gemma-4-12b-it-Q4_K_M.gguf",
       "sha256": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42",
@@ -441,7 +441,7 @@
     {
       "id": "kimi-vl-a3b-thinking-q4_k_m",
       "family_id": "kimi-vl-a3b-thinking",
-      "display_name": "Kimi VL A3B Thinking 2506 Q4_K_M (16B MoE / 3B active)",
+      "display_name": "Kimi VL A3B Thinking 2506 Q4_K_M",
       "version": "1",
       "file_name": "Kimi-VL-A3B-Thinking-2506-Q4_K_M.gguf",
       "sha256": "72253d82d21c546587139dfd12597d491c25a13c6540d2ce18ca1581967338c5",
@@ -472,7 +472,7 @@
     {
       "id": "kimi-linear-48b-a3b-q4_k_m",
       "family_id": "kimi-linear-48b-a3b",
-      "display_name": "Kimi Linear 48B-A3B Instruct Q4_K_M (48B MoE / 3B active)",
+      "display_name": "Kimi Linear 48B-A3B Instruct Q4_K_M",
       "version": "1",
       "file_name": "moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf",
       "sha256": "a1a7d865370652221f937163f7e94c99e1f114861335ba4f8666606843f1620f",
@@ -502,7 +502,7 @@
     {
       "id": "gemma-4-26b-a4b-it-q4_k_m",
       "family_id": "gemma-4-26b-a4b-it",
-      "display_name": "Gemma 4 26B-A4B Instruct Q4_K_M (26B MoE / 4B active, Vision)",
+      "display_name": "Gemma 4 26B-A4B Instruct Q4_K_M",
       "version": "1",
       "file_name": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
       "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
@@ -543,7 +543,7 @@
     {
       "id": "lfm2.5-24b-a2b-q4_k_xl",
       "family_id": "lfm2.5-24b-a2b",
-      "display_name": "Liquid LFM 2.5 24B-A2B Q4_K_XL (24B MoE / 2B active)",
+      "display_name": "Liquid LFM 2.5 24B-A2B Q4_K_XL",
       "version": "1",
       "file_name": "LFM2.5-24B-A2B-UD-Q4_K_XL.gguf",
       "sha256": "a235d23638cc5549cb1ff61da7522c8a7e97f056f27093462a1e56f35aba91d8",
@@ -573,7 +573,7 @@
     {
       "id": "qwen3-coder-30b-a3b-instruct-q4_k_m",
       "family_id": "qwen3-coder-30b-a3b-instruct",
-      "display_name": "Qwen 3 Coder 30B-A3B Instruct Q4_K_M (30B MoE / 3B active)",
+      "display_name": "Qwen 3 Coder 30B-A3B Instruct Q4_K_M",
       "version": "1",
       "file_name": "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
       "sha256": "fadc3e5f8d42bf7e894a785b05082e47daee4df26680389817e2093056f088ad",
@@ -604,7 +604,7 @@
     {
       "id": "devstral-small-2-24b-instruct-q4_k_m",
       "family_id": "devstral-small-2-24b-instruct",
-      "display_name": "Devstral Small 2 24B Instruct Q4_K_M (Agentic Coder)",
+      "display_name": "Devstral Small 2 24B Instruct Q4_K_M",
       "version": "1",
       "file_name": "Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf",
       "sha256": "d14ba9edee1bb4c4996a726deb81e49ae81800a3216f0774634238c380aee496",
@@ -722,7 +722,7 @@
     {
       "id": "qwen3-30b-a3b-abliterated-q4_k_m",
       "family_id": "qwen3-30b-a3b-abliterated",
-      "display_name": "Qwen 3 30B-A3B Instruct (abliterated) Q4_K_M (3B active MoE)",
+      "display_name": "Qwen 3 30B-A3B Instruct (abliterated) Q4_K_M",
       "version": "1",
       "file_name": "Huihui-Qwen3-30B-A3B-Instruct-2507-abliterated.Q4_K_M.gguf",
       "sha256": "c83692caa1226fe5747cd6f81ccfc51e6e5fcd390a38c1ae010b6b472a829b40",
@@ -837,7 +837,7 @@
     {
       "id": "laya-q8_0",
       "family_id": "laya",
-      "display_name": "Laya System-1 Decision Model Q8_0 (Open-Weight Jev Alternative)",
+      "display_name": "Laya Q8_0",
       "version": "1",
       "file_name": "Laya-Q8_0.gguf",
       "sha256": "ac6a51fd7a7907bc9dd61e85f7e6b989f57a635e2232a8f0345f5c51ca6cb3ea",
@@ -866,7 +866,7 @@
     {
       "id": "liquid-d1-omni-600m-q8_0",
       "family_id": "liquid-d1-omni-600m",
-      "display_name": "Liquid d1-omni 600M Q8_0 (Multimodal Text/Image/Audio Decision Model)",
+      "display_name": "Liquid d1-omni 600M Q8_0",
       "version": "1",
       "file_name": "d1-omni-600M-Q8_0.gguf",
       "sha256": "cd94463f4cac9c700ec6750df8df005bb6846de410e159d1f5e985e1171693d3",

@@ -35,7 +35,7 @@ source = "repository"
 [[models]]
 id = "qwen3.5-0.8b-q4_k_m"
 family_id = "qwen3.5-0.8b"
-display_name = "Qwen 3.5 0.8B Q4_K_M (Pi 4 / 4 GB Ultra-Light)"
+display_name = "Qwen 3.5 0.8B Q4_K_M"
 version = "1"
 hf_repo = "unsloth/Qwen3.5-0.8B-GGUF"
 hf_path = "Qwen3.5-0.8B-Q4_K_M.gguf"
@@ -48,7 +48,7 @@ license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://ww
 [[models]]
 id = "lfm2.5-1.2b-instruct-q4_k_m"
 family_id = "lfm2.5-1.2b-instruct"
-display_name = "Liquid LFM 2.5 1.2B Instruct Q4_K_M (Pi 4 / ARM CPU Fast)"
+display_name = "Liquid LFM 2.5 1.2B Instruct Q4_K_M"
 version = "1"
 hf_repo = "LiquidAI/LFM2.5-1.2B-Instruct-GGUF"
 hf_path = "LFM2.5-1.2B-Instruct-Q4_K_M.gguf"
@@ -61,7 +61,7 @@ license = { spdx = "LicenseRef-LFM-1.0", title = "LFM Open License v1.0", url = 
 [[models]]
 id = "qwen3-1.7b-q4_k_m"
 family_id = "qwen3-1.7b"
-display_name = "Qwen 3 1.7B Q4_K_M (Pi 4 / 4 GB)"
+display_name = "Qwen 3 1.7B Q4_K_M"
 version = "1"
 hf_repo = "unsloth/Qwen3-1.7B-GGUF"
 hf_path = "Qwen3-1.7B-Q4_K_M.gguf"
@@ -74,7 +74,7 @@ license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://ww
 [[models]]
 id = "qwen3.5-2b-q4_k_m"
 family_id = "qwen3.5-2b"
-display_name = "Qwen 3.5 2B Q4_K_M (Pi 4 / 4 GB Sweet Spot)"
+display_name = "Qwen 3.5 2B Q4_K_M"
 version = "1"
 hf_repo = "unsloth/Qwen3.5-2B-GGUF"
 hf_path = "Qwen3.5-2B-Q4_K_M.gguf"
@@ -85,13 +85,13 @@ profile = "aligned"
 license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
 
 # ---------------------------------------------------------------------
-# Edge / Raspberry Pi 5 (8 GB) & Lightweight Laptops — 2.5–2.8 GB models.
+# Compact 3.8B–4B models.
 # ---------------------------------------------------------------------
 
 [[models]]
 id = "qwen3.5-4b-q4_k_m"
 family_id = "qwen3.5-4b"
-display_name = "Qwen 3.5 4B Q4_K_M (Edge / Pi / Vision)"
+display_name = "Qwen 3.5 4B Q4_K_M"
 version = "1"
 hf_repo = "unsloth/Qwen3.5-4B-GGUF"
 hf_path = "Qwen3.5-4B-Q4_K_M.gguf"
@@ -116,13 +116,13 @@ profile = "aligned"
 license = { spdx = "MIT", title = "MIT License (Microsoft Phi-4)", url = "https://huggingface.co/microsoft/Phi-4-mini-instruct/raw/main/LICENSE", requires_attribution = false }
 
 # ---------------------------------------------------------------------
-# Aligned daily drivers (8–16 GB RAM hosts).
+# Aligned 7B–12B general models.
 # ---------------------------------------------------------------------
 
 [[models]]
 id = "qwen3.5-9b-q4_k_m"
 family_id = "qwen3.5-9b"
-display_name = "Qwen 3.5 9B Q4_K_M (Daily Driver / Vision)"
+display_name = "Qwen 3.5 9B Q4_K_M"
 version = "1"
 hf_repo = "unsloth/Qwen3.5-9B-GGUF"
 hf_path = "Qwen3.5-9B-Q4_K_M.gguf"
@@ -136,7 +136,7 @@ license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://ww
 [[models]]
 id = "gemma-4-12b-it-q4_k_m"
 family_id = "gemma-4-12b-it"
-display_name = "Gemma 4 12B Instruct Q4_K_M (Vision)"
+display_name = "Gemma 4 12B Instruct Q4_K_M"
 version = "1"
 hf_repo = "unsloth/gemma-4-12b-it-GGUF"
 hf_path = "gemma-4-12b-it-Q4_K_M.gguf"
@@ -224,7 +224,7 @@ license = { spdx = "LicenseRef-Llama-Community", title = "Llama Community Licens
 [[models]]
 id = "kimi-vl-a3b-thinking-q4_k_m"
 family_id = "kimi-vl-a3b-thinking"
-display_name = "Kimi VL A3B Thinking 2506 Q4_K_M (16B MoE / 3B active)"
+display_name = "Kimi VL A3B Thinking 2506 Q4_K_M"
 version = "1"
 hf_repo = "ggml-org/Kimi-VL-A3B-Thinking-2506-GGUF"
 hf_path = "Kimi-VL-A3B-Thinking-2506-Q4_K_M.gguf"
@@ -237,7 +237,7 @@ license = { spdx = "MIT", title = "MIT License (Moonshot AI Kimi)", url = "https
 [[models]]
 id = "kimi-linear-48b-a3b-q4_k_m"
 family_id = "kimi-linear-48b-a3b"
-display_name = "Kimi Linear 48B-A3B Instruct Q4_K_M (48B MoE / 3B active)"
+display_name = "Kimi Linear 48B-A3B Instruct Q4_K_M"
 version = "1"
 hf_repo = "bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF"
 hf_path = "moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf"
@@ -250,7 +250,7 @@ license = { spdx = "MIT", title = "MIT License (Moonshot AI Kimi)", url = "https
 [[models]]
 id = "gemma-4-26b-a4b-it-q4_k_m"
 family_id = "gemma-4-26b-a4b-it"
-display_name = "Gemma 4 26B-A4B Instruct Q4_K_M (26B MoE / 4B active, Vision)"
+display_name = "Gemma 4 26B-A4B Instruct Q4_K_M"
 version = "1"
 hf_repo = "unsloth/gemma-4-26B-A4B-it-GGUF"
 hf_path = "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
@@ -264,7 +264,7 @@ license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://ww
 [[models]]
 id = "lfm2.5-24b-a2b-q4_k_xl"
 family_id = "lfm2.5-24b-a2b"
-display_name = "Liquid LFM 2.5 24B-A2B Q4_K_XL (24B MoE / 2B active)"
+display_name = "Liquid LFM 2.5 24B-A2B Q4_K_XL"
 version = "1"
 hf_repo = "unsloth/LFM2.5-24B-A2B-GGUF"
 hf_path = "LFM2.5-24B-A2B-UD-Q4_K_XL.gguf"
@@ -281,7 +281,7 @@ license = { spdx = "LicenseRef-LFM-1.0", title = "LFM Open License v1.0", url = 
 [[models]]
 id = "qwen3-coder-30b-a3b-instruct-q4_k_m"
 family_id = "qwen3-coder-30b-a3b-instruct"
-display_name = "Qwen 3 Coder 30B-A3B Instruct Q4_K_M (30B MoE / 3B active)"
+display_name = "Qwen 3 Coder 30B-A3B Instruct Q4_K_M"
 version = "1"
 hf_repo = "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF"
 hf_path = "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
@@ -294,7 +294,7 @@ license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://ww
 [[models]]
 id = "devstral-small-2-24b-instruct-q4_k_m"
 family_id = "devstral-small-2-24b-instruct"
-display_name = "Devstral Small 2 24B Instruct Q4_K_M (Agentic Coder)"
+display_name = "Devstral Small 2 24B Instruct Q4_K_M"
 version = "1"
 hf_repo = "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF"
 hf_path = "Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
@@ -355,7 +355,7 @@ license = { spdx = "LicenseRef-Llama-Community", title = "Llama Community Licens
 [[models]]
 id = "qwen3-30b-a3b-abliterated-q4_k_m"
 family_id = "qwen3-30b-a3b-abliterated"
-display_name = "Qwen 3 30B-A3B Instruct (abliterated) Q4_K_M (3B active MoE)"
+display_name = "Qwen 3 30B-A3B Instruct (abliterated) Q4_K_M"
 version = "1"
 hf_repo = "mradermacher/Huihui-Qwen3-30B-A3B-Instruct-2507-abliterated-GGUF"
 hf_path = "Huihui-Qwen3-30B-A3B-Instruct-2507-abliterated.Q4_K_M.gguf"
@@ -412,7 +412,7 @@ license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://ww
 [[models]]
 id = "laya-q8_0"
 family_id = "laya"
-display_name = "Laya System-1 Decision Model Q8_0 (Open-Weight Jev Alternative)"
+display_name = "Laya Q8_0"
 version = "1"
 hf_repo = "ggml-org/Laya-GGUF"
 hf_path = "Laya-Q8_0.gguf"
@@ -425,7 +425,7 @@ license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://ww
 [[models]]
 id = "liquid-d1-omni-600m-q8_0"
 family_id = "liquid-d1-omni-600m"
-display_name = "Liquid d1-omni 600M Q8_0 (Multimodal Text/Image/Audio Decision Model)"
+display_name = "Liquid d1-omni 600M Q8_0"
 version = "1"
 hf_repo = "LiquidAI/d1-omni-600M-GGUF"
 hf_path = "d1-omni-600M-Q8_0.gguf"

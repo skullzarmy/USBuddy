@@ -35,7 +35,7 @@ use usbuddy_core::{
     layout::DriveLayout,
     license::{LicensePrefs, LicenseScope},
     platform::detect_platform,
-    ram::{RamEstimateInput, assess_fit, detect_memory},
+    ram::{RamEstimateInput, assess_fit, detect_memory, estimate_kv_bytes_per_token_from_size},
     voice::{
         DriveProfile, DriveProfileConfig, VoiceEngineKind, curated_voice_models,
         download_voice_model_with_progress, install_voice_engine_with_progress,
@@ -547,12 +547,14 @@ impl App {
                     catalog.schema
                 ));
                 for model in &catalog.models {
+                    let total_size =
+                        model.size_bytes + model.mmproj.as_ref().map_or(0, |mp| mp.size_bytes);
                     let decision = assess_fit(
                         memory,
                         RamEstimateInput {
-                            model_bytes: model.size_bytes,
+                            model_bytes: total_size,
                             context_tokens: 4_096,
-                            kv_bytes_per_token: 131_072,
+                            kv_bytes_per_token: estimate_kv_bytes_per_token_from_size(total_size),
                             runtime_overhead_bytes: 512 * 1024 * 1024,
                         },
                     );
