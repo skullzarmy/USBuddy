@@ -303,6 +303,76 @@
         "kind": "official",
         "url": "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-abliterated-Q4_K_M.gguf"
       }
+    },
+    {
+      "id": "laya-q8_0",
+      "family_id": "laya",
+      "display_name": "Laya System-1 Decision Model Q8_0 (Open-Weight Jev Alternative)",
+      "version": "1",
+      "file_name": "Laya-Q8_0.gguf",
+      "sha256": "ac6a51fd7a7907bc9dd61e85f7e6b989f57a635e2232a8f0345f5c51ca6cb3ea",
+      "size_bytes": 449397728,
+      "prompt_template": "systemone",
+      "capabilities": [
+        "systemone",
+        "decision"
+      ],
+      "aliases": [
+        "laya"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/ggml-org/Laya-GGUF/resolve/main/Laya-Q8_0.gguf"
+      }
+    },
+    {
+      "id": "liquid-d1-omni-600m-q8_0",
+      "family_id": "liquid-d1-omni-600m",
+      "display_name": "Liquid d1-omni 600M Q8_0 (Multimodal Text/Image/Audio Decision Model)",
+      "version": "1",
+      "file_name": "d1-omni-600M-Q8_0.gguf",
+      "sha256": "cd94463f4cac9c700ec6750df8df005bb6846de410e159d1f5e985e1171693d3",
+      "size_bytes": 407207584,
+      "prompt_template": "systemone",
+      "capabilities": [
+        "systemone",
+        "decision",
+        "vision",
+        "audio"
+      ],
+      "aliases": [
+        "liquid-d1",
+        "d1-omni"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "LicenseRef-LFM-1.0",
+        "title": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/raw/main/LICENSE",
+        "sha256": "9953509cbd8c1c6ce7b06ddf74fcc204a892692316201dd8f7400a84790d4120",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/resolve/main/d1-omni-600M-Q8_0.gguf"
+      },
+      "mmproj": {
+        "file_name": "mmproj-d1-omni-600M-Q8_0.gguf",
+        "sha256": "df887978550cdbb45f0f57d7b436a0f844689f9f561395a144ced500606c3a89",
+        "size_bytes": 262791232,
+        "source": {
+          "kind": "official",
+          "url": "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/resolve/main/mmproj-d1-omni-600M-Q8_0.gguf"
+        }
+      }
     }
   ],
   "advisories": []

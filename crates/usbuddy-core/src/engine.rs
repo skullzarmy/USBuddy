@@ -27,8 +27,8 @@ use crate::{
 /// llama.cpp release tag pinned for this USBuddy version. Bump in lock-step
 /// with `usbuddy-core`'s `Cargo.toml` version when we want to roll engines
 /// forward. Using a pinned tag means the catalog/runtime/engine triple is
-/// always reproducible.
-pub const DEFAULT_LLAMA_TAG: &str = "b9570";
+/// always reproducible. (`b12939` includes `/v1/systemone` for Laya & Liquid d1.)
+pub const DEFAULT_LLAMA_TAG: &str = "b12939";
 
 /// Base URL for the llama.cpp release downloads.
 const LLAMA_RELEASE_BASE: &str = "https://github.com/ggml-org/llama.cpp/releases/download";

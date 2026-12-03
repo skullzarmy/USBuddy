@@ -1,0 +1,51 @@
+decide:
+  name: System-1 Decision (Laya / Liquid d1-omni)
+  description: >
+    Run a zero-token calibrated decision (Choice / Score / Yes-No Noul) via USBuddy's
+    /api/systemone endpoint using Laya or Liquid d1-omni. Optionally attach a live Home
+    Assistant camera snapshot for multimodal checks (e.g. package at door, garage open).
+  fields:
+    state:
+      name: State / Context
+      description: Text or JSON context describing the current state to evaluate.
+      required: true
+      example: "Front doorbell motion triggered at 2:15 PM."
+      selector:
+        text:
+          multiline: true
+    questions:
+      name: Questions
+      description: List of typed System-1 questions (choice, score, or noul) to answer in one pass.
+      required: true
+      example:
+        - name: package_at_door
+          type: noul
+          statement: "There is a delivery package visible at the front door."
+      selector:
+        object:
+    camera_entity:
+      name: Camera Entity (Optional — Liquid d1-omni)
+      description: Optional Home Assistant camera entity whose live snapshot is attached to the decision.
+      required: false
+      selector:
+        entity:
+          domain: camera
+    model:
+      name: Model ID (Optional)
+      description: Explicit System-1 model id (e.g. laya-q8_0 or liquid-d1-omni-600m-q8_0). Auto-selects if blank.
+      required: false
+      selector:
+        text:
+
+sync_keywords:
+  name: Sync Whistle STT Keywords
+  description: >
+    Collect all Home Assistant area and entity friendly names and push them to USBuddy's
+    Whistle STT keyword biasing list so smart-home voice commands recognize custom names accurately.
+  fields:
+    extra_keywords:
+      name: Extra Keywords
+      description: Optional additional proper nouns or custom phrases to include.
+      required: false
+      selector:
+        object:

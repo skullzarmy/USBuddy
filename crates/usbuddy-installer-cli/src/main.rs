@@ -278,7 +278,7 @@ enum VoiceCommand {
     Download { drive: PathBuf, model_id: String },
     /// Remove an installed voice model from the drive.
     Remove { drive: PathBuf, model_id: String },
-    /// Set active STT / TTS models or Whistle keyword biasing list.
+    /// Set active STT / TTS models, Whistle keywords, or Needle 3 hybrid routing options.
     SetActive {
         drive: PathBuf,
         #[arg(long)]
@@ -287,6 +287,12 @@ enum VoiceCommand {
         tts: Option<String>,
         #[arg(long)]
         keywords: Option<String>,
+        /// Enable or disable Needle 3 fast-path tool routing before llama-server.
+        #[arg(long)]
+        needle_fast_path: Option<bool>,
+        /// Turn-2 reply mode after a Needle 3 tool call (`chat-llm` or `fast-confirm`).
+        #[arg(long)]
+        needle_reply_mode: Option<String>,
     },
 }
 
@@ -924,6 +930,8 @@ fn main() -> anyhow::Result<()> {
                 stt,
                 tts,
                 keywords,
+                needle_fast_path,
+                needle_reply_mode,
             } => {
                 let layout = DriveLayout::new(&drive);
                 let mut prefs = VoicePrefs::load(&layout);
@@ -939,6 +947,22 @@ fn main() -> anyhow::Result<()> {
                         .map(|s| s.trim().to_string())
                         .filter(|s| !s.is_empty())
                         .collect();
+                }
+                if let Some(fp) = needle_fast_path {
+                    prefs.needle_fast_path = fp;
+                }
+                if let Some(mode) = needle_reply_mode {
+                    prefs.needle_reply_mode = match mode.trim().to_ascii_lowercase().as_str() {
+                        "chat-llm" | "chat" | "llm" => {
+                            usbuddy_core::voice::NeedleReplyMode::ChatLlm
+                        }
+                        "fast-confirm" | "fast" | "confirm" => {
+                            usbuddy_core::voice::NeedleReplyMode::FastConfirm
+                        }
+                        other => anyhow::bail!(
+                            "unknown needle reply mode '{other}' (expected chat-llm or fast-confirm)"
+                        ),
+                    };
                 }
                 prefs.save(&layout)?;
                 print_json(&prefs)?;

@@ -1724,6 +1724,7 @@ impl App {
                     let role_tag = match spec.role {
                         VoiceRole::Stt => "STT",
                         VoiceRole::Tts => "TTS",
+                        VoiceRole::ToolRouter => "TOOL",
                     };
                     let mb = spec.size_bytes as f64 / 1_048_576.0;
                     ui.horizontal(|ui| {

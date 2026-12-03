@@ -6,34 +6,70 @@ Plug your USBuddy stick into a **Raspberry Pi**, **Home Assistant Green/Yellow**
 
 USBuddy speaks:
 - **Home Assistant's native Ollama API** (`/api/tags`, `/api/show`, `/api/chat`, `/api/generate`, `/api/version`) + **OpenAI `/v1`** API on port **`8765`**
+- **Needle 3 Fast-Path Tool Router** (`needle3.cact`, 35 MB via `libcactus` — ~30 ms CPU grammar-constrained tool calling with calibrated confidence + automatic backend loop into `llama-server` for natural spoken replies or off-topic questions!)
+- **System-1 Decision API** (`/api/systemone` & `/v1/systemone` via `llama-server`) for open-weight decision models: **Laya** (`laya-q8_0`, Apache-2.0 Jev alternative) and **Liquid d1-omni 600M** (`liquid-d1-omni-600m-q8_0`, multimodal text/image/audio decisions)
 - **Home Assistant's native Wyoming Protocol (TCP)** for local voice:
-  - **Wyoming STT** on port **`10300`**: **Whistle** (Cactus Compute, 16.9 MB CPU-native with keyword biasing), **whisper.cpp**, and **sherpa-onnx** (**Moonshine**, **SenseVoice**)
+  - **Wyoming STT** on port **`10300`**: **Whistle** (Cactus Compute, 16.9 MB CPU-native with keyword biasing via `libcactus`), **whisper.cpp**, and **sherpa-onnx** (**Moonshine**, **SenseVoice**)
   - **Wyoming TTS** on port **`10200`**: **Piper** neural ONNX voices and **Kokoro** (via `sherpa-onnx`, 11–53 voices)
 
 ---
 
-## Local Voice Stack (Wyoming STT & TTS)
+## Local Voice, Needle 3 Tool Routing & System-1 Decisions
 
-Install voice engines & models onto your stick via the **Installer GUI → 3 · Voice**, **TUI**, or **CLI**:
+Install voice & tool-router packs onto your stick via the **Installer GUI → 3 · Voice**, **TUI**, or **CLI**:
 
 ```sh
-# Recommended Raspberry Pi stack: Whistle STT (16.9 MB) + Piper TTS (63 MB)
+# Recommended Raspberry Pi stack: Whistle STT (16.9 MB) + Needle 3 (35 MB) + Piper TTS (63 MB)
 usbuddy-installer-cli profile set /Volumes/USBUDDY home-assistant
 usbuddy-installer-cli voice install-engine /Volumes/USBUDDY whistle --target linux-arm64
 usbuddy-installer-cli voice install-engine /Volumes/USBUDDY piper --target linux-arm64
 usbuddy-installer-cli voice download /Volumes/USBUDDY whistle-multilingual
+usbuddy-installer-cli voice download /Volumes/USBUDDY needle3
 usbuddy-installer-cli voice download /Volumes/USBUDDY piper-en-us-lessac-medium
+
+# Optional: System-1 Decision models (Laya & Liquid d1-omni) from the main model catalog:
+usbuddy-installer-cli model download /Volumes/USBUDDY laya-q8_0
+usbuddy-installer-cli model download /Volumes/USBUDDY liquid-d1-omni-600m-q8_0
 
 # Optional: add whisper.cpp or sherpa-onnx (Kokoro TTS / Moonshine / SenseVoice)
 usbuddy-installer-cli voice install-engine /Volumes/USBUDDY sherpa-onnx --target linux-arm64
 usbuddy-installer-cli voice download /Volumes/USBUDDY kokoro-en-v0_19
 ```
 
+### How the Hybrid Assist Loop Works
+1. **Whistle STT** (`:10300`) transcribes your voice command locally.
+2. **Needle 3** (~30 ms on CPU) checks Home Assistant's tool schemas first:
+   - High-confidence smart-home command → returns `tool_calls` immediately without waking `llama-server`.
+   - Off-topic / general question → automatically escalates to your `llama-server` chat LLM.
+3. After HA executes the device action, USBuddy either loops the result into your **chat LLM** for a natural spoken reply (`needle_reply_mode = "chat-llm"`, default) or returns an instant confirmation (`needle_reply_mode = "fast-confirm"`, ideal for 2–4 GB Pis with no gigabyte LLM loaded), sent straight to **Piper / Kokoro TTS** (`:10200`).
+
 In Home Assistant, go to **Settings → Devices & Services → Add Integration → Wyoming Protocol**:
 - **Speech-to-Text (Whistle / Whisper / Moonshine):** `<usbuddy-host>` port **`10300`**
 - **Text-to-Speech (Piper / Kokoro):** `<usbuddy-host>` port **`10200`**
 
 Then select USBuddy for **Conversation agent**, **Speech-to-text**, and **Text-to-speech** under **Settings → Voice Assistants → Assist**!
+
+### Optional Companion HA Integration (`custom_components/usbuddy`)
+Built-in Home Assistant **Ollama** + **Wyoming Protocol** cover Assist (LLM, Needle 3 tool calls, Whistle/Whisper STT, Piper/Kokoro TTS) with zero custom components. To unlock **System-1 Decisions (`Laya` / `Liquid d1-omni`)** and **1-click Whistle entity-name biasing** inside Home Assistant Automations:
+
+1. Copy `integrations/homeassistant/custom_components/usbuddy/` into `/config/custom_components/usbuddy/` and restart Home Assistant.
+2. Go to **Settings → Devices & Services → Add Integration → USBuddy Local AI (Experimental)** and enter `http://<usbuddy-host>:8765`.
+3. Use the two native HA actions in any automation or Developer Tools → Actions:
+   - **`usbuddy.sync_keywords`** — automatically pulls all your HA area & entity names (`light`, `switch`, `fan`, `climate`, `cover`, `lock`, `media_player`, `scene`, etc.) and pushes them into Whistle's `whistle_keywords` biasing list.
+   - **`usbuddy.decide`** — runs zero-token calibrated `Choice` / `Score` / `Noul` decisions on **Laya** or **Liquid d1-omni**, with optional live **`camera_entity`** snapshots:
+
+```yaml
+action: usbuddy.decide
+data:
+  state: "Front doorbell motion triggered."
+  camera_entity: camera.front_door
+  model: liquid-d1-omni-600m-q8_0
+  questions:
+    - name: package_at_door
+      type: noul
+      statement: "There is a delivery package visible at the front door."
+response_variable: decision
+```
 
 ---
 

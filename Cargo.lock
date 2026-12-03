@@ -5859,6 +5859,7 @@ dependencies = [
  "clap",
  "futures-util",
  "image",
+ "libloading 0.8.9",
  "reqwest",
  "serde",
  "serde_json",

@@ -25,11 +25,13 @@ use usbuddy_core::{
     engine::EngineTarget,
     layout::DriveLayout,
     voice::{
-        InstalledVoiceModel, VoiceEngineKind, VoiceEngineStatus, VoicePrefs, VoiceRole,
-        find_voice_model, installed_voice_models, resolve_voice_binary, verify_voice_model,
-        voice_engine_dir, voice_engine_statuses,
+        InstalledVoiceModel, NeedleReplyMode, VoiceEngineKind, VoiceEngineStatus, VoicePrefs,
+        VoiceRole, find_voice_model, installed_voice_models, resolve_voice_binary,
+        verify_voice_model, voice_engine_dir, voice_engine_statuses,
     },
 };
+
+use crate::cactus_ffi::{self, NeedleDecision};
 
 #[derive(Debug, Clone, Serialize)]
 pub struct VoiceStatusResponse {
@@ -45,6 +47,10 @@ pub struct VoiceStatusResponse {
     pub whistle_keywords: Vec<String>,
     pub stt_ready: bool,
     pub tts_ready: bool,
+    pub needle3_ready: bool,
+    pub needle_fast_path: bool,
+    pub needle_min_confidence: f32,
+    pub needle_reply_mode: NeedleReplyMode,
 }
 
 #[derive(Debug, Clone, Deserialize)]
@@ -53,6 +59,9 @@ pub struct UpdateVoicePrefsRequest {
     pub active_tts_model: Option<String>,
     pub tts_speaker_id: Option<u32>,
     pub whistle_keywords: Option<Vec<String>>,
+    pub needle_fast_path: Option<bool>,
+    pub needle_min_confidence: Option<f32>,
+    pub needle_reply_mode: Option<NeedleReplyMode>,
 }
 
 #[derive(Debug, Clone, Serialize)]
@@ -117,9 +126,15 @@ pub fn build_voice_status(
     )
     .map(|m| m.id.clone());
 
+    let needle3_ready = is_needle3_installed(layout);
+
     VoiceStatusResponse {
         stt_ready: active_stt_model.is_some(),
         tts_ready: active_tts_model.is_some(),
+        needle3_ready,
+        needle_fast_path: prefs.needle_fast_path,
+        needle_min_confidence: prefs.needle_min_confidence,
+        needle_reply_mode: prefs.needle_reply_mode,
         engines,
         models,
         active_stt_model,
@@ -131,6 +146,61 @@ pub fn build_voice_status(
         wyoming_tts_running,
         whistle_keywords: prefs.whistle_keywords,
     }
+}
+
+/// True when both `libcactus` and `needle3.cact` are installed on the drive.
+pub fn is_needle3_installed(layout: &DriveLayout) -> bool {
+    let Some(target) = EngineTarget::current_host() else {
+        return false;
+    };
+    let version = active_drive_version(layout);
+    let has_lib = resolve_voice_binary(
+        layout,
+        &version,
+        target,
+        VoiceEngineKind::Whistle,
+        VoiceRole::ToolRouter,
+    )
+    .is_some();
+    if !has_lib {
+        return false;
+    }
+    installed_voice_models(layout)
+        .iter()
+        .any(|m| m.id == "needle3")
+}
+
+/// Attempt to route a Home Assistant Assist turn with `needle3.cact` via `libcactus`.
+/// Returns `None` when Needle 3 isn't installed on the drive.
+pub fn try_needle3_route(
+    layout: &DriveLayout,
+    system_prompt: &str,
+    ollama_tools: &[Value],
+    user_input: &str,
+) -> Option<Result<NeedleDecision, String>> {
+    if !is_needle3_installed(layout) {
+        return None;
+    }
+    let target = EngineTarget::current_host()?;
+    let version = active_drive_version(layout);
+    let lib_path = resolve_voice_binary(
+        layout,
+        &version,
+        target,
+        VoiceEngineKind::Whistle,
+        VoiceRole::ToolRouter,
+    )?;
+    let model_path = match verify_voice_model(layout, "needle3") {
+        Ok(p) => p,
+        Err(e) => return Some(Err(format!("needle3 verification failed: {e}"))),
+    };
+    Some(cactus_ffi::run_needle3_route(
+        &lib_path,
+        &model_path,
+        system_prompt,
+        ollama_tools,
+        user_input,
+    ))
 }
 
 fn resolve_active_model<'a>(
@@ -156,6 +226,7 @@ fn resolve_active_model<'a>(
             VoiceEngineKind::SherpaOnnx,
         ][..],
         VoiceRole::Tts => &[VoiceEngineKind::Piper, VoiceEngineKind::SherpaOnnx][..],
+        VoiceRole::ToolRouter => &[VoiceEngineKind::Whistle][..],
     };
     for &eng in priority {
         if engine_installed(eng)
@@ -214,33 +285,23 @@ pub fn transcribe_wav(
     let model_path = verify_voice_model(layout, &chosen.id)
         .map_err(|e| format!("voice model verification failed: {e}"))?;
 
-    let mut tmp_wav = tempfile::Builder::new()
-        .prefix("usbuddy-stt-")
-        .suffix(".wav")
-        .tempfile_in(ram_temp_dir())
-        .map_err(|e| format!("create temp wav: {e}"))?;
-    tmp_wav
-        .write_all(wav_bytes)
-        .and_then(|_| tmp_wav.flush())
-        .map_err(|e| format!("write temp wav: {e}"))?;
-
     let engine_dir = voice_engine_dir(layout, &version, target, chosen.engine);
     let text = match chosen.engine {
         VoiceEngineKind::Whistle => {
-            let mut cmd = Command::new(&bin);
-            apply_shared_lib_env(&mut cmd, &engine_dir);
-            cmd.arg("--model")
-                .arg(&model_path)
-                .arg("--audio")
-                .arg(tmp_wav.path());
             let mut keywords = prefs.whistle_keywords.clone();
             keywords.extend(extra_keywords.iter().cloned());
-            if !keywords.is_empty() {
-                cmd.arg("--prompt").arg(keywords.join(", "));
-            }
-            run_stt_command(cmd, "whistle")?
+            cactus_ffi::transcribe_whistle_wav(&bin, &model_path, wav_bytes, None, &keywords)?
         }
         VoiceEngineKind::WhisperCpp => {
+            let mut tmp_wav = tempfile::Builder::new()
+                .prefix("usbuddy-stt-")
+                .suffix(".wav")
+                .tempfile_in(ram_temp_dir())
+                .map_err(|e| format!("create temp wav: {e}"))?;
+            tmp_wav
+                .write_all(wav_bytes)
+                .and_then(|_| tmp_wav.flush())
+                .map_err(|e| format!("write temp wav: {e}"))?;
             let mut cmd = Command::new(&bin);
             apply_shared_lib_env(&mut cmd, &engine_dir);
             cmd.arg("-m")
@@ -252,6 +313,15 @@ pub fn transcribe_wav(
             run_stt_command(cmd, "whisper.cpp")?
         }
         VoiceEngineKind::SherpaOnnx => {
+            let mut tmp_wav = tempfile::Builder::new()
+                .prefix("usbuddy-stt-")
+                .suffix(".wav")
+                .tempfile_in(ram_temp_dir())
+                .map_err(|e| format!("create temp wav: {e}"))?;
+            tmp_wav
+                .write_all(wav_bytes)
+                .and_then(|_| tmp_wav.flush())
+                .map_err(|e| format!("write temp wav: {e}"))?;
             run_sherpa_stt(&bin, &engine_dir, &model_path, tmp_wav.path())?
         }
         VoiceEngineKind::Piper => {

@@ -150,13 +150,15 @@ impl DriveProfile {
         }
     }
 
-    /// Recommended voice models for this profile.
+    /// Recommended voice & tool-router models for this profile.
     pub fn recommended_voice_models(self) -> &'static [&'static str] {
         match self {
             Self::ChatOnTheGo | Self::MimirMeetings => &["whistle-multilingual"],
-            Self::HomeAssistant | Self::AllInOne => {
-                &["whistle-multilingual", "piper-en-us-lessac-medium"]
-            }
+            Self::HomeAssistant | Self::AllInOne => &[
+                "whistle-multilingual",
+                "needle3",
+                "piper-en-us-lessac-medium",
+            ],
         }
     }
 }
@@ -225,7 +227,21 @@ impl DriveProfileConfig {
     }
 }
 
-/// Persisted voice selection & Wyoming port preferences (`.usbuddy/voice-prefs.toml`).
+/// How USBuddy responds on Turn 2 of a Home Assistant Assist tool-call loop
+/// after Needle 3 triggers a device action and HA returns the tool result.
+#[derive(Debug, Clone, Copy, PartialEq, Eq, Serialize, Deserialize, Default)]
+#[serde(rename_all = "kebab-case")]
+pub enum NeedleReplyMode {
+    /// Loop the tool result into `llama-server` for a natural spoken reply
+    /// (falls back to fast confirmation when no LLM is installed).
+    #[default]
+    ChatLlm,
+    /// Skip waking the LLM and return an instant crisp confirmation straight
+    /// to Piper/Kokoro TTS (ideal for 2–4 GB Raspberry Pi setups).
+    FastConfirm,
+}
+
+/// Persisted voice, Needle 3 router & Wyoming port preferences (`.usbuddy/voice-prefs.toml`).
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct VoicePrefs {
     #[serde(default)]
@@ -242,6 +258,18 @@ pub struct VoicePrefs {
     /// entity/room names).
     #[serde(default)]
     pub whistle_keywords: Vec<String>,
+    /// When true and `needle3` is installed, Home Assistant `/api/chat` turns
+    /// with `tools` hit Needle 3 first (~30 ms on CPU) and fall back to
+    /// `llama-server` on low confidence or refusal.
+    #[serde(default = "default_true")]
+    pub needle_fast_path: bool,
+    /// Minimum calibrated Needle 3 confidence (`0.0..=1.0`) required to short-circuit
+    /// a Home Assistant tool call instead of escalating to `llama-server`.
+    #[serde(default = "default_needle_confidence")]
+    pub needle_min_confidence: f32,
+    /// Backend reply behavior after Home Assistant executes a Needle 3 tool call.
+    #[serde(default)]
+    pub needle_reply_mode: NeedleReplyMode,
 }
 
 fn default_stt_port() -> u16 {
@@ -250,6 +278,14 @@ fn default_stt_port() -> u16 {
 
 fn default_tts_port() -> u16 {
     DEFAULT_WYOMING_TTS_PORT
+}
+
+fn default_true() -> bool {
+    true
+}
+
+fn default_needle_confidence() -> f32 {
+    0.65
 }
 
 impl Default for VoicePrefs {
@@ -261,6 +297,9 @@ impl Default for VoicePrefs {
             wyoming_stt_port: DEFAULT_WYOMING_STT_PORT,
             wyoming_tts_port: DEFAULT_WYOMING_TTS_PORT,
             whistle_keywords: Vec::new(),
+            needle_fast_path: true,
+            needle_min_confidence: 0.65,
+            needle_reply_mode: NeedleReplyMode::ChatLlm,
         }
     }
 }
@@ -288,12 +327,14 @@ impl VoicePrefs {
 pub enum VoiceRole {
     Stt,
     Tts,
+    /// Specialized on-device tool-calling & intent router (Needle 3).
+    ToolRouter,
 }
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq, Hash, Serialize, Deserialize)]
 #[serde(rename_all = "kebab-case")]
 pub enum VoiceEngineKind {
-    /// Cactus Compute native runner (`cactus` / `cactus.exe`) for Whistle STT.
+    /// Cactus Compute `libcactus` shared library (`4.2.2`) for Whistle STT & Needle 3 tool calling.
     Whistle,
     /// ggml-org/whisper.cpp native runner (`whisper-cli` / `whisper-cli.exe`).
     WhisperCpp,
@@ -322,7 +363,7 @@ impl VoiceEngineKind {
 
     pub fn display_name(self) -> &'static str {
         match self {
-            Self::Whistle => "Whistle (Cactus Compute STT)",
+            Self::Whistle => "Cactus Engine (Whistle STT + Needle 3 Tool Router)",
             Self::WhisperCpp => "whisper.cpp (GGML STT)",
             Self::Piper => "Piper (Neural ONNX TTS)",
             Self::SherpaOnnx => "sherpa-onnx (Kokoro TTS + Moonshine/SenseVoice STT)",
@@ -331,7 +372,8 @@ impl VoiceEngineKind {
 
     pub fn roles(self) -> &'static [VoiceRole] {
         match self {
-            Self::Whistle | Self::WhisperCpp => &[VoiceRole::Stt],
+            Self::Whistle => &[VoiceRole::Stt, VoiceRole::ToolRouter],
+            Self::WhisperCpp => &[VoiceRole::Stt],
             Self::Piper => &[VoiceRole::Tts],
             Self::SherpaOnnx => &[VoiceRole::Stt, VoiceRole::Tts],
         }
@@ -339,7 +381,7 @@ impl VoiceEngineKind {
 
     pub fn parse(raw: &str) -> Option<Self> {
         match raw.trim().to_ascii_lowercase().as_str() {
-            "whistle" | "cactus" => Some(Self::Whistle),
+            "whistle" | "cactus" | "needle" | "needle3" => Some(Self::Whistle),
             "whisper" | "whisper.cpp" | "whisper-cpp" => Some(Self::WhisperCpp),
             "piper" => Some(Self::Piper),
             "sherpa" | "sherpa-onnx" | "kokoro" | "moonshine" | "sensevoice" => {
@@ -356,13 +398,11 @@ impl VoiceEngineKind {
     pub fn primary_binary_name(self, target: EngineTarget) -> &'static str {
         let win = target.os == "windows";
         match self {
-            Self::Whistle => {
-                if win {
-                    "cactus.exe"
-                } else {
-                    "cactus"
-                }
-            }
+            Self::Whistle => match target.os {
+                "macos" => "libcactus.dylib",
+                "windows" => "libcactus.dll",
+                _ => "libcactus.so",
+            },
             Self::WhisperCpp => {
                 if win {
                     "whisper-cli.exe"
@@ -408,42 +448,51 @@ impl VoiceEngineKind {
         }
     }
 
+    pub fn tool_router_binary_name(self, target: EngineTarget) -> Option<&'static str> {
+        match self {
+            Self::Whistle => Some(self.primary_binary_name(target)),
+            _ => None,
+        }
+    }
+
     fn asset_spec(self, target: EngineTarget) -> Option<VoiceEngineAsset> {
         match self {
             Self::Whistle => {
-                let (folder, bin, sha) = match target {
+                // Official Cactus 4.2.2 shared-library wheels (plain zip containing
+                // `cactus/libcactus.{dylib,so,dll}`) — covers all 6 OS/arch targets
+                // and powers both Whistle STT and Needle 3 tool calling via C FFI.
+                let (whl, sha) = match target {
                     EngineTarget::MACOS_ARM64 => (
-                        "macos-arm64",
-                        "cactus",
-                        "a1680ee20de1bb0b21d0bd8a61c6c4de417f273541f495c105c117cee9dba074",
+                        "cactus_runtime-4.2.2-py3-none-macosx_11_0_arm64.whl",
+                        "093fc9d88ca1794d10a6e8e50435d013e2e18c25be571bdbda3da822a886c5a2",
+                    ),
+                    EngineTarget::MACOS_X64 => (
+                        "cactus_runtime-4.2.2-py3-none-macosx_11_0_x86_64.whl",
+                        "add603876b4ece34ec82ddc03c08d6f3514f927345f7b29347548e2215b7e2ad",
                     ),
                     EngineTarget::LINUX_X64 => (
-                        "linux-x86_64",
-                        "cactus",
-                        "30b8a3b8590b44ab7fe54424eff9e187f3ba73c5bc73e1784019063bec52cc65",
+                        "cactus_runtime-4.2.2-py3-none-manylinux2014_x86_64.whl",
+                        "b4dd0d35c755825046cb35590f340d55acdae2b1521dccc571349049446a5944",
                     ),
                     EngineTarget::LINUX_ARM64 => (
-                        "linux-arm64",
-                        "cactus",
-                        "8091281af441f5c3b8dfa284a5b68df42ed92bb46628d14d2b5d5c6ba7352fee",
+                        "cactus_runtime-4.2.2-py3-none-manylinux2014_aarch64.whl",
+                        "835f97473f618e9c78d0453c71bada103aa67cdae5f7b12b425414cf8e8bed7d",
                     ),
                     EngineTarget::WINDOWS_X64 => (
-                        "windows-x86_64",
-                        "cactus.exe",
-                        "eef92889cf994f9408ae62fbe1a968a52087dad539a8447a0e433dabab49abdd",
+                        "cactus_runtime-4.2.2-py3-none-win_amd64.whl",
+                        "cedadc582783275ca081971b3d83881bb4636d6e22e6c6311d4f37172f5ff4e2",
                     ),
                     EngineTarget::WINDOWS_ARM64 => (
-                        "windows-arm64",
-                        "cactus.exe",
-                        "ea32d855dad7ae96f48c21957e94a13249c1bfeedcfd1ed0a8886ae74ffe8af3",
+                        "cactus_runtime-4.2.2-py3-none-win_arm64.whl",
+                        "5d5dbb545690ca4860c9c682ceb5c13b91172f0d004a9455db483d79a22f8e92",
                     ),
                     _ => return None,
                 };
                 Some(VoiceEngineAsset {
                     url: format!(
-                        "https://huggingface.co/Cactus-Compute/cactus/resolve/main/releases/{CACTUS_TAG}/{folder}/{bin}"
+                        "https://huggingface.co/Cactus-Compute/cactus/resolve/main/releases/{CACTUS_TAG}/python/{whl}"
                     ),
-                    format: ArchiveFormat::RawBinary(bin),
+                    format: ArchiveFormat::Zip,
                     sha256: Some(sha),
                 })
             }
@@ -542,7 +591,6 @@ impl VoiceEngineKind {
 
 #[derive(Debug, Clone, Copy, PartialEq, Eq)]
 enum ArchiveFormat {
-    RawBinary(&'static str),
     TarGz,
     TarBz2,
     Zip,
@@ -579,6 +627,23 @@ pub struct VoiceModelSpec {
 /// Moonshine, SenseVoice, Piper, and Kokoro.
 pub fn curated_voice_models() -> &'static [VoiceModelSpec] {
     &[
+        // --- Tool Router: Needle 3 (Cactus Compute, runs on same libcactus as Whistle) ---
+        VoiceModelSpec {
+            id: "needle3",
+            display_name: "Needle 3 (Cactus Compute Tool-Calling Router)",
+            engine: VoiceEngineKind::Whistle,
+            role: VoiceRole::ToolRouter,
+            languages: &["en", "de", "fr", "es", "it", "nl", "pl"],
+            license: "Apache-2.0",
+            size_bytes: 35_335_380,
+            summary: "35 MB CPU-native grammar-constrained tool caller (~30 ms on Pi) with calibrated confidence + refusal for Home Assistant Assist.",
+            url: "https://huggingface.co/Cactus-Compute/needle3/resolve/main/needle3.cact",
+            sha256: "c9d915eca282ed42d1a09b143b592adb4cc6744ffe2d294adf5cfc5548170c38",
+            primary_file: "needle3.cact",
+            config_url: None,
+            config_file: None,
+            is_tar_bz2: false,
+        },
         // --- STT: Whistle (Cactus Compute) ---
         VoiceModelSpec {
             id: "whistle-multilingual",
@@ -839,6 +904,7 @@ pub fn resolve_voice_binary(
     let bin_name = match role {
         VoiceRole::Stt => engine.stt_binary_name(target)?,
         VoiceRole::Tts => engine.tts_binary_name(target)?,
+        VoiceRole::ToolRouter => engine.tool_router_binary_name(target)?,
     };
     let dir = voice_engine_dir(layout, version, target, engine);
     let direct = dir.join(bin_name);
@@ -928,11 +994,6 @@ pub fn install_voice_engine_with_progress(
         download_verified_with_progress(&asset.url, tmp_archive.path(), asset.sha256, progress)?;
 
     match asset.format {
-        ArchiveFormat::RawBinary(name) => {
-            let dest = staging.join(name);
-            fs::copy(tmp_archive.path(), &dest)?;
-            mark_executable(&dest);
-        }
         ArchiveFormat::TarGz => {
             extract_tar_gz(tmp_archive.path(), &staging)?;
         }
@@ -1209,6 +1270,7 @@ mod tests {
             );
         }
         assert!(find_voice_model("whistle-multilingual").is_some());
+        assert!(find_voice_model("needle3").is_some());
         assert!(find_voice_model("whisper-base-en").is_some());
         assert!(find_voice_model("piper-en-us-lessac-medium").is_some());
         assert!(find_voice_model("kokoro-en-v0_19").is_some());
@@ -1244,6 +1306,7 @@ mod tests {
             wyoming_stt_port: 10300,
             wyoming_tts_port: 10200,
             whistle_keywords: vec!["living room lamp".into(), "office fan".into()],
+            ..Default::default()
         };
         prefs.save(&layout).unwrap();
 

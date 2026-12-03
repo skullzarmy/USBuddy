@@ -43,7 +43,7 @@ use usbuddy_core::{
     },
     session_docs::{SessionDocStore, SessionDocSummary},
     vault::{VaultKey, init_vault, read_secret_file, unlock_vault, write_secret_file},
-    voice::{DriveProfileConfig, VoicePrefs},
+    voice::{DriveProfileConfig, NeedleReplyMode, VoicePrefs},
     zim::{KnowledgeHit, KnowledgePack, discover_packs, format_knowledge_block, search_packs},
 };
 
@@ -72,6 +72,7 @@ const ICON_PNG: &[u8] = include_bytes!(concat!(
 ));
 
 mod anthropic;
+mod cactus_ffi;
 mod chats;
 mod mcp;
 mod ollama;
@@ -535,6 +536,8 @@ async fn serve_http(
         .route("/api/show", post(ollama_show))
         .route("/api/chat", post(ollama_chat))
         .route("/api/generate", post(ollama_generate))
+        // Open-weight System-1 Decision API (Laya / Liquid d1-omni via llama-server).
+        .route("/api/systemone", post(api_systemone))
         // Chat UI reverse-proxy (`/api/chat/completions` -> `/v1/chat/completions`).
         .route("/api/chat/{*rest}", axum::routing::any(api_chat_proxy))
         .route("/api/prefs", get(api_get_prefs).put(api_put_prefs))
@@ -576,6 +579,7 @@ async fn serve_http(
         .route("/v1/chat/completions", post(v1_chat_completions))
         .route("/v1/completions", post(v1_completions))
         .route("/v1/messages", post(v1_messages))
+        .route("/v1/systemone", post(v1_systemone))
         .route(
             "/v1/audio/transcriptions",
             post(v1_audio_transcriptions).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
@@ -1207,6 +1211,20 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
         // Cline/Continue/Roo simply doesn't work — and templated models get
         // better-formed prompts in the chat UI too.
         .arg("--jinja");
+
+    // System-1 decision models (Laya, Liquid d1-omni) evaluate state + questions
+    // in a single batch forward pass, requiring `-b` / `-ub` >= context batch.
+    let is_systemone = state
+        .catalog
+        .as_ref()
+        .and_then(|c| c.models.iter().find(|m| m.id == params.model_id))
+        .is_some_and(|m| m.capabilities.iter().any(|cap| cap == "systemone"))
+        || params.model_id.to_ascii_lowercase().contains("laya")
+        || params.model_id.to_ascii_lowercase().contains("d1-");
+    if is_systemone {
+        let batch = params.context_tokens.min(4096).to_string();
+        cmd.arg("-b").arg(&batch).arg("-ub").arg(&batch);
+    }
 
     for arg in prefs.kv_cache_type.llama_server_args() {
         cmd.arg(arg);
@@ -2436,6 +2454,26 @@ async fn ollama_tags(
         }));
     }
 
+    // Advertise Needle 3 (35 MB Cactus Compute tool-calling router) whenever
+    // libcactus + needle3.cact are installed — lets even a 2–4 GB Raspberry Pi
+    // run Home Assistant Assist tool calling with zero gigabyte LLM loaded.
+    if voice_runtime::is_needle3_installed(&state.layout) {
+        models.push(serde_json::json!({
+            "name": "needle3",
+            "model": "needle3",
+            "modified_at": "2026-01-01T00:00:00Z",
+            "size": 35_335_380u64,
+            "digest": "c9d915eca282ed42d1a09b143b592adb4cc6744ffe2d294adf5cfc5548170c38",
+            "details": {
+                "format": "cact",
+                "family": "needle3",
+                "families": ["needle3"],
+                "parameter_size": "121M",
+                "quantization_level": "CACTUS_2BIT",
+            }
+        }));
+    }
+
     Ok(Json(serde_json::json!({ "models": models })))
 }
 
@@ -2449,6 +2487,23 @@ async fn ollama_show(
         .or_else(|| req.get("model"))
         .and_then(serde_json::Value::as_str)
         .unwrap_or("");
+    if name.eq_ignore_ascii_case("needle3") {
+        return Ok(Json(serde_json::json!({
+            "modelfile": "",
+            "parameters": "",
+            "template": "",
+            "details": {
+                "format": "cact",
+                "family": "needle3",
+                "families": ["needle3"],
+            },
+            "model_info": {
+                "general.architecture": "needle3",
+                "needle3.context_length": 4096,
+            },
+            "capabilities": ["completion", "tools"],
+        })));
+    }
     let arch = resolve_model_path(&state, name)
         .ok()
         .and_then(|p| usbuddy_core::gguf::read_arch_meta(&p));
@@ -2518,6 +2573,27 @@ async fn ollama_inference(
         .get("model")
         .and_then(serde_json::Value::as_str)
         .map(str::to_string);
+
+    // Hybrid Needle 3 Fast-Path + Chat LLM Backend Loop (for Home Assistant Assist):
+    //   • Turn 1 (user utterance + HA `tools`): run Needle 3 (~30 ms on CPU).
+    //     High-confidence tool call -> return immediately without waking llama-server.
+    //     Off-topic / low confidence -> fall through cleanly to llama-server!
+    //   • Turn 2 (HA returned `role: "tool"` result):
+    //     - `FastConfirm` or standalone `needle3` -> instant concise confirmation to TTS.
+    //     - `ChatLlm` -> loops straight into llama-server for a natural spoken reply!
+    if !is_generate {
+        let voice_prefs = VoicePrefs::load(&state.layout);
+        let is_explicit_needle = requested_model
+            .as_deref()
+            .is_some_and(|m| m.eq_ignore_ascii_case("needle3"));
+        if let Some(short_circuit) =
+            maybe_handle_with_needle3(&state, &req_json, &voice_prefs, is_explicit_needle, stream)
+                .await?
+        {
+            return Ok(short_circuit);
+        }
+    }
+
     let ctx_tokens = requested_ctx.unwrap_or(prefs.bridge_ctx_tokens);
     let served_model = ensure_bridge_model(&state, requested_model.as_deref(), ctx_tokens).await?;
     touch_activity(&state);
@@ -3005,6 +3081,15 @@ async fn api_voice_update(
     if let Some(kw) = req.whistle_keywords {
         prefs.whistle_keywords = kw;
     }
+    if let Some(fp) = req.needle_fast_path {
+        prefs.needle_fast_path = fp;
+    }
+    if let Some(conf) = req.needle_min_confidence {
+        prefs.needle_min_confidence = conf.clamp(0.0, 1.0);
+    }
+    if let Some(mode) = req.needle_reply_mode {
+        prefs.needle_reply_mode = mode;
+    }
     prefs
         .save(&state.layout)
         .map_err(|e| AppError::internal(format!("save voice prefs: {e}")))?;
@@ -3092,6 +3177,278 @@ async fn v1_audio_speech(
         .header(header::CONTENT_TYPE, "audio/wav")
         .body(Body::from(wav))
         .map_err(|e| AppError::internal(format!("build wav response: {e}")).into_openai())
+}
+
+// ---------------------------------------------------------------------------
+// Needle 3 Hybrid Fast-Path + System-1 Decision Proxy (Laya / Liquid d1-omni)
+// ---------------------------------------------------------------------------
+
+async fn maybe_handle_with_needle3(
+    state: &Arc<RuntimeState>,
+    req_json: &serde_json::Value,
+    voice_prefs: &VoicePrefs,
+    is_explicit_needle: bool,
+    stream: bool,
+) -> Result<Option<Response>, AppError> {
+    if !is_explicit_needle && !voice_prefs.needle_fast_path {
+        return Ok(None);
+    }
+    if !voice_runtime::is_needle3_installed(&state.layout) {
+        if is_explicit_needle {
+            return Err(AppError::bad_request(
+                "needle3 is not installed on this drive (install Cactus engine + needle3 in Voice setup)",
+            ));
+        }
+        return Ok(None);
+    }
+
+    let messages = req_json
+        .get("messages")
+        .and_then(|m| m.as_array())
+        .cloned()
+        .unwrap_or_default();
+    let Some(last) = messages.last() else {
+        return Ok(None);
+    };
+    let last_role = last.get("role").and_then(|r| r.as_str()).unwrap_or("");
+    let model_label = req_json
+        .get("model")
+        .and_then(|m| m.as_str())
+        .unwrap_or("needle3");
+
+    // Turn 2: Home Assistant sent tool execution result(s) back.
+    if last_role == "tool" {
+        let should_fast_confirm =
+            is_explicit_needle || voice_prefs.needle_reply_mode == NeedleReplyMode::FastConfirm;
+        if !should_fast_confirm {
+            // `ChatLlm` mode: let the request continue into llama-server so
+            // the chat model turns the tool result into a natural spoken reply.
+            return Ok(None);
+        }
+        let tool_outputs: Vec<String> = messages
+            .iter()
+            .rev()
+            .take_while(|m| m.get("role").and_then(|r| r.as_str()) == Some("tool"))
+            .filter_map(|m| m.get("content").and_then(|c| c.as_str()).map(String::from))
+            .collect();
+        let reply = cactus_ffi::format_fast_tool_confirmation(&tool_outputs);
+        return Ok(Some(build_ollama_chat_reply(
+            model_label,
+            &reply,
+            None,
+            stream,
+        )?));
+    }
+
+    // Turn 1: user utterance with tool definitions.
+    let tools = req_json
+        .get("tools")
+        .and_then(|t| t.as_array())
+        .cloned()
+        .unwrap_or_default();
+    if last_role != "user" || tools.is_empty() {
+        if is_explicit_needle {
+            return Ok(Some(build_ollama_chat_reply(
+                "needle3",
+                "Needle 3 is a smart-home tool router and requires tool schemas.",
+                None,
+                stream,
+            )?));
+        }
+        return Ok(None);
+    }
+
+    let system_prompt: String = messages
+        .iter()
+        .filter(|m| m.get("role").and_then(|r| r.as_str()) == Some("system"))
+        .filter_map(|m| m.get("content").and_then(|c| c.as_str()))
+        .collect::<Vec<_>>()
+        .join("\n");
+    let user_input = last
+        .get("content")
+        .and_then(|c| c.as_str())
+        .unwrap_or("")
+        .to_string();
+    if user_input.trim().is_empty() {
+        return Ok(None);
+    }
+
+    let layout = state.layout.clone();
+    let needle_res = tokio::task::spawn_blocking(move || {
+        voice_runtime::try_needle3_route(&layout, &system_prompt, &tools, &user_input)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("needle3 worker panicked: {e}")))?;
+
+    let Some(decision_res) = needle_res else {
+        return Ok(None);
+    };
+    let decision = match decision_res {
+        Ok(d) => d,
+        Err(e) => {
+            if is_explicit_needle {
+                return Err(AppError::internal(e));
+            }
+            eprintln!("USBuddy: needle3 fast-path skipped ({e}); falling back to llama-server");
+            return Ok(None);
+        }
+    };
+
+    let meets_conf = is_explicit_needle || decision.confidence >= voice_prefs.needle_min_confidence;
+    if !decision.function_calls.is_empty() && meets_conf {
+        let tool_calls: Vec<serde_json::Value> = decision
+            .function_calls
+            .into_iter()
+            .map(|c| {
+                serde_json::json!({
+                    "function": {
+                        "name": c.name,
+                        "arguments": c.arguments,
+                    }
+                })
+            })
+            .collect();
+        return Ok(Some(build_ollama_chat_reply(
+            model_label,
+            "",
+            Some(tool_calls),
+            stream,
+        )?));
+    }
+
+    if is_explicit_needle {
+        return Ok(Some(build_ollama_chat_reply(
+            "needle3",
+            "I didn't find a matching smart-home action for that request.",
+            None,
+            stream,
+        )?));
+    }
+    // Low confidence or off-topic refusal -> escalate seamlessly to llama-server!
+    Ok(None)
+}
+
+fn build_ollama_chat_reply(
+    model: &str,
+    content: &str,
+    tool_calls: Option<Vec<serde_json::Value>>,
+    stream: bool,
+) -> Result<Response, AppError> {
+    let mut msg = serde_json::json!({
+        "role": "assistant",
+        "content": content,
+    });
+    if let Some(calls) = tool_calls {
+        msg["tool_calls"] = serde_json::Value::Array(calls);
+    }
+    let payload = serde_json::json!({
+        "model": model,
+        "created_at": "2026-01-01T00:00:00Z",
+        "message": msg,
+        "done": true,
+        "done_reason": "stop",
+    });
+    if stream {
+        let mut line = serde_json::to_string(&payload).unwrap_or_else(|_| "{}".to_string());
+        line.push('\n');
+        Response::builder()
+            .status(StatusCode::OK)
+            .header(header::CONTENT_TYPE, "application/x-ndjson")
+            .body(Body::from(line))
+            .map_err(|e| AppError::internal(format!("build ndjson reply: {e}")))
+    } else {
+        Ok(Json(payload).into_response())
+    }
+}
+
+/// Home Assistant / local app System-1 Decision endpoint (`POST /api/systemone`),
+/// backed by `llama-server`'s native `/v1/systemone` for Laya and Liquid d1-omni.
+async fn api_systemone(
+    State(state): State<Arc<RuntimeState>>,
+    body: Body,
+) -> Result<Response, AppError> {
+    let prefs = ha_guard(&state)?;
+    proxy_systemone(&state, body, prefs.bridge_ctx_tokens, false).await
+}
+
+/// Authenticated bridge System-1 Decision endpoint (`POST /v1/systemone`).
+async fn v1_systemone(
+    State(state): State<Arc<RuntimeState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, AppError> {
+    let prefs = bridge_guard(&state, &headers)?;
+    proxy_systemone(&state, body, prefs.bridge_ctx_tokens, true).await
+}
+
+async fn proxy_systemone(
+    state: &Arc<RuntimeState>,
+    body: Body,
+    ctx_tokens: u32,
+    openai_errors: bool,
+) -> Result<Response, AppError> {
+    touch_activity(state);
+    let body_bytes = axum::body::to_bytes(body, BRIDGE_BODY_LIMIT_BYTES)
+        .await
+        .map_err(|e| {
+            let err = AppError::bad_request(format!("request body too large or unreadable: {e}"));
+            if openai_errors {
+                err.into_openai()
+            } else {
+                err
+            }
+        })?;
+    let req_json: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|e| {
+        let err = AppError::bad_request(format!("invalid JSON body: {e}"));
+        if openai_errors {
+            err.into_openai()
+        } else {
+            err
+        }
+    })?;
+
+    // If caller didn't name a model, automatically pick the first installed
+    // System-1 model (Laya / Liquid d1-omni) on the stick!
+    let explicit_model = req_json
+        .get("model")
+        .and_then(|m| m.as_str())
+        .map(str::to_string);
+    let preferred_systemone = explicit_model.or_else(|| {
+        present_catalog_models(state)
+            .into_iter()
+            .find(|m| m.capabilities.iter().any(|c| c == "systemone"))
+            .map(|m| m.id)
+    });
+
+    ensure_bridge_model(state, preferred_systemone.as_deref(), ctx_tokens)
+        .await
+        .map_err(|e| if openai_errors { e.into_openai() } else { e })?;
+    touch_activity(state);
+
+    let client = reqwest::Client::new();
+    let upstream = format!("http://127.0.0.1:{}/v1/systemone", state.llama_port);
+    let resp = client
+        .post(&upstream)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(body_bytes.to_vec())
+        .send()
+        .await
+        .map_err(|e| {
+            let err = AppError::bad_gateway(format!("llama-server unreachable: {e}"));
+            if openai_errors {
+                err.into_openai()
+            } else {
+                err
+            }
+        })?;
+
+    let status = StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+    let bytes = resp.bytes().await.unwrap_or_default();
+    Response::builder()
+        .status(status)
+        .header(header::CONTENT_TYPE, "application/json")
+        .body(Body::from(bytes))
+        .map_err(|e| AppError::internal(format!("build systemone response: {e}")))
 }
 
 #[cfg(test)]
