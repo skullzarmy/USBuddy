@@ -1,7 +1,7 @@
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader},
-    net::SocketAddr,
+    net::{IpAddr, Ipv4Addr, SocketAddr},
     path::PathBuf,
     process::{Child, Stdio},
     sync::{
@@ -73,6 +73,7 @@ const ICON_PNG: &[u8] = include_bytes!(concat!(
 mod anthropic;
 mod chats;
 mod mcp;
+mod ollama;
 mod tray;
 
 const BRIDGE_TOKEN_AAD: &[u8] = b"usbuddy:secret:bridge-token";
@@ -131,14 +132,32 @@ struct Cli {
 
 #[derive(Debug, Subcommand)]
 enum RuntimeCommand {
-    /// Serve the chat UI and runtime API on localhost.
+    /// Serve the chat UI and runtime API on localhost (or an explicit bind address).
     Serve {
         #[arg(long)]
         drive: PathBuf,
+        /// Interface to bind on. Defaults strictly to loopback (127.0.0.1).
+        /// Pass `--bind 0.0.0.0` explicitly for Home Assistant LAN/container use.
+        #[arg(long, default_value_t = IpAddr::V4(Ipv4Addr::LOCALHOST))]
+        bind: IpAddr,
         #[arg(long, default_value_t = DEFAULT_PORT)]
         port: u16,
         #[arg(long, default_value_t = false)]
         open_browser: bool,
+        /// Skip the desktop tray icon / GUI event loop (for Raspberry Pi, SSH,
+        /// Docker, and headless Linux servers). Auto-enabled on Linux when
+        /// neither DISPLAY nor WAYLAND_DISPLAY is set.
+        #[arg(long, default_value_t = false)]
+        headless: bool,
+        /// Enable Home Assistant mode (Ollama-compatible `/api/tags`,
+        /// `/api/show`, `/api/chat`, `/api/generate`, `/api/version` + `/v1`
+        /// bridge) for this session and print HA setup instructions.
+        #[arg(long, default_value_t = false)]
+        homeassistant: bool,
+        /// Optional model id (or `auto` for the first installed model) to warm
+        /// up immediately at startup so the first Assist request is instant.
+        #[arg(long)]
+        preload: Option<String>,
         /// Idle-unload threshold in seconds. After this much inactivity the
         /// runtime stops llama-server so weights leave mlocked RAM. 0 disables.
         #[arg(long, default_value_t = DEFAULT_IDLE_TIMEOUT_SECS)]
@@ -204,6 +223,10 @@ struct RuntimeState {
     /// SHA256-verified against `catalog.json` during this runtime process,
     /// avoiding a 30-second 5 GB USB re-hash on idle wake or context reload.
     verified_hashes: Arc<Mutex<HashMap<PathBuf, (u64, u64)>>>,
+    /// True when `--homeassistant` was passed on the CLI, enabling the
+    /// Ollama-compatible Home Assistant routes for this session without
+    /// mutating `runtime-prefs.toml` on disk.
+    ha_override: bool,
 }
 
 /// Everything needed to (re)start llama-server for a given model.
@@ -247,26 +270,111 @@ fn main() -> anyhow::Result<()> {
         }
         RuntimeCommand::Serve {
             drive,
+            bind,
             port,
             open_browser,
+            headless,
+            homeassistant,
+            preload,
             idle_timeout_secs,
-        } => run_serve(drive, port, open_browser, idle_timeout_secs),
+        } => run_serve(ServeOptions {
+            drive,
+            bind,
+            port,
+            open_browser,
+            headless,
+            homeassistant,
+            preload,
+            idle_timeout_secs,
+        }),
         RuntimeCommand::Mcp { drive, model } => mcp::run_mcp(drive, model),
     }
 }
 
-fn run_serve(
+struct ServeOptions {
     drive: PathBuf,
+    bind: IpAddr,
     port: u16,
     open_browser: bool,
+    headless: bool,
+    homeassistant: bool,
+    preload: Option<String>,
     idle_timeout_secs: u64,
-) -> anyhow::Result<()> {
-    let state = Arc::new(load_state(drive, idle_timeout_secs, port)?);
-    let url = format!("http://127.0.0.1:{port}");
+}
+
+/// Auto-detects headless Linux servers (Raspberry Pi, SSH, containers) where
+/// no X11 or Wayland display exists so `tao::EventLoopBuilder` never panics.
+fn is_headless_environment(explicit_headless: bool) -> bool {
+    if explicit_headless {
+        return true;
+    }
+    #[cfg(target_os = "linux")]
+    {
+        let has_display = std::env::var_os("DISPLAY").is_some_and(|v| !v.is_empty());
+        let has_wayland = std::env::var_os("WAYLAND_DISPLAY").is_some_and(|v| !v.is_empty());
+        !has_display && !has_wayland
+    }
+    #[cfg(not(target_os = "linux"))]
+    {
+        false
+    }
+}
+
+fn print_homeassistant_banner(state: &RuntimeState, bind: IpAddr, port: u16) {
+    let models = bridge_model_ids(state);
+    let display_host = if bind.is_unspecified() {
+        "<this-machine-ip>".to_string()
+    } else {
+        bind.to_string()
+    };
+    eprintln!("----------------------------------------------------------------");
+    eprintln!("USBuddy Home Assistant mode active (Ollama + OpenAI compatible)");
+    eprintln!("  Listen:   http://{bind}:{port}");
+    eprintln!(
+        "  Models:   {}",
+        if models.is_empty() {
+            "(none found in models/)".into()
+        } else {
+            models.join(", ")
+        }
+    );
+    eprintln!("  HA Setup: Settings -> Devices & Services -> Add Integration -> Ollama");
+    eprintln!("            URL: http://{display_host}:{port}");
+    eprintln!("----------------------------------------------------------------");
+}
+
+fn run_serve(opts: ServeOptions) -> anyhow::Result<()> {
+    let mut state = load_state(opts.drive, opts.idle_timeout_secs, opts.port)?;
+    state.ha_override = opts.homeassistant;
+    let state = Arc::new(state);
+    let url = format!("http://{}:{}", opts.bind, opts.port);
+    let headless = is_headless_environment(opts.headless);
+
+    if opts.homeassistant {
+        print_homeassistant_banner(&state, opts.bind, opts.port);
+    }
+
+    if headless {
+        eprintln!("USBuddy runtime serving headless on {url}");
+        let rt = tokio::runtime::Builder::new_multi_thread()
+            .enable_all()
+            .build()?;
+        return rt.block_on(serve_http(
+            state,
+            opts.bind,
+            opts.port,
+            opts.idle_timeout_secs,
+            opts.preload,
+        ));
+    }
 
     // HTTP server runs on a background tokio runtime so the OS main thread
     // is free for the tray-icon event loop (required by macOS Cocoa).
     let server_state = state.clone();
+    let bind = opts.bind;
+    let port = opts.port;
+    let idle_timeout_secs = opts.idle_timeout_secs;
+    let preload = opts.preload;
     let _server_thread = std::thread::Builder::new()
         .name("usbuddy-http".into())
         .spawn(move || {
@@ -280,7 +388,13 @@ fn run_serve(
                     std::process::exit(1);
                 }
             };
-            let code = match rt.block_on(serve_http(server_state, port, idle_timeout_secs)) {
+            let code = match rt.block_on(serve_http(
+                server_state,
+                bind,
+                port,
+                idle_timeout_secs,
+                preload,
+            )) {
                 Ok(()) => 0,
                 Err(e) => {
                     eprintln!("[fatal] HTTP server exited with error: {e}");
@@ -295,7 +409,7 @@ fn run_serve(
         })?;
 
     eprintln!("USBuddy runtime serving on {url}");
-    if open_browser {
+    if opts.open_browser {
         let _ = open_browser_best_effort(&url);
     }
 
@@ -306,8 +420,10 @@ fn run_serve(
 
 async fn serve_http(
     state: Arc<RuntimeState>,
+    bind: IpAddr,
     port: u16,
     idle_timeout_secs: u64,
+    preload: Option<String>,
 ) -> anyhow::Result<()> {
     // Kill llama-server on Ctrl-C and trigger graceful shutdown.
     let cleanup_state = state.clone();
@@ -362,7 +478,14 @@ async fn serve_http(
         .route("/api/stop", post(api_stop))
         .route("/api/shutdown", post(api_shutdown))
         .route("/api/shutdown-eject", post(api_shutdown_eject))
-        .route("/api/chat", axum::routing::any(api_chat_proxy))
+        // Home Assistant / Ollama-compatible API (off by default; enabled via
+        // `--homeassistant` or `ha_enabled = true` in runtime-prefs.toml).
+        .route("/api/version", get(ollama_version))
+        .route("/api/tags", get(ollama_tags))
+        .route("/api/show", post(ollama_show))
+        .route("/api/chat", post(ollama_chat))
+        .route("/api/generate", post(ollama_generate))
+        // Chat UI reverse-proxy (`/api/chat/completions` -> `/v1/chat/completions`).
         .route("/api/chat/{*rest}", axum::routing::any(api_chat_proxy))
         .route("/api/prefs", get(api_get_prefs).put(api_put_prefs))
         .route("/api/prompts", get(api_list_prompts))
@@ -396,8 +519,26 @@ async fn serve_http(
         .layer(middleware::from_fn_with_state(state.clone(), origin_guard))
         .with_state(state.clone());
 
-    let addr = SocketAddr::from(([127, 0, 0, 1], port));
+    let addr = SocketAddr::new(bind, port);
     let listener = TcpListener::bind(addr).await?;
+
+    // Optional `--preload <model|auto>` warms up llama-server in the background
+    // so the first Home Assistant Assist voice command responds immediately.
+    if let Some(target_model) = preload {
+        let preload_state = state.clone();
+        tokio::spawn(async move {
+            let prefs = chats::RuntimePrefs::load(&preload_state.layout.runtime_prefs_path());
+            let req = if target_model.eq_ignore_ascii_case("auto") {
+                None
+            } else {
+                Some(target_model.as_str())
+            };
+            match ensure_bridge_model(&preload_state, req, prefs.bridge_ctx_tokens).await {
+                Ok(id) => eprintln!("USBuddy: preloaded model '{id}' — ready for requests"),
+                Err(e) => eprintln!("USBuddy: preload failed ({}): {}", target_model, e.message),
+            }
+        });
+    }
 
     let shutdown_signal = state.shutdown.clone();
     let kill_on_exit = state.llama_process.clone();
@@ -448,6 +589,7 @@ fn load_state_with_llama_port(
         gpu_backend: Arc::new(Mutex::new(GpuBackend::Unknown)),
         session_docs: Arc::new(Mutex::new(SessionDocStore::new())),
         verified_hashes: Arc::new(Mutex::new(HashMap::new())),
+        ha_override: false,
     })
 }
 
@@ -2106,6 +2248,253 @@ async fn bridge_completion(
 }
 
 // ---------------------------------------------------------------------------
+// Route handlers — Home Assistant / Ollama-compatible API
+// ---------------------------------------------------------------------------
+
+fn ha_guard(state: &RuntimeState) -> Result<chats::RuntimePrefs, AppError> {
+    let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
+    if state.ha_override || prefs.ha_enabled {
+        Ok(prefs)
+    } else {
+        Err(AppError {
+            status: StatusCode::NOT_FOUND,
+            message: "Home Assistant (Ollama-compatible) mode is disabled. Enable it in \
+                      USBuddy Developer bridge or pass `--homeassistant` when launching."
+                .into(),
+            openai_type: None,
+        })
+    }
+}
+
+async fn ollama_version(
+    State(state): State<Arc<RuntimeState>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    ha_guard(&state)?;
+    Ok(Json(serde_json::json!({
+        "version": format!("{}-usbuddy", compiled_version())
+    })))
+}
+
+async fn ollama_tags(
+    State(state): State<Arc<RuntimeState>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    ha_guard(&state)?;
+    let catalog_models = present_catalog_models(&state);
+    let drop_ins = present_drop_in_models(&state, &catalog_models);
+    let mut models: Vec<serde_json::Value> = Vec::new();
+
+    for m in &catalog_models {
+        let path = state.layout.models_dir().join(&m.file_name);
+        let family = usbuddy_core::gguf::read_arch_meta(&path)
+            .map(|a| a.architecture)
+            .unwrap_or_else(|| m.family_id.clone());
+        models.push(serde_json::json!({
+            "name": m.id,
+            "model": m.id,
+            "modified_at": "2026-01-01T00:00:00Z",
+            "size": m.size_bytes,
+            "digest": m.sha256,
+            "details": {
+                "format": "gguf",
+                "family": family,
+                "families": [family],
+                "parameter_size": "",
+                "quantization_level": "",
+            }
+        }));
+    }
+
+    for d in &drop_ins {
+        let Some(id) = drop_in_id(d) else {
+            continue;
+        };
+        let family = d
+            .arch_meta
+            .as_ref()
+            .map(|a| a.architecture.clone())
+            .unwrap_or_else(|| "gguf".into());
+        models.push(serde_json::json!({
+            "name": id,
+            "model": id,
+            "modified_at": "2026-01-01T00:00:00Z",
+            "size": d.size_bytes,
+            "digest": "",
+            "details": {
+                "format": "gguf",
+                "family": family,
+                "families": [family],
+                "parameter_size": "",
+                "quantization_level": "",
+            }
+        }));
+    }
+
+    Ok(Json(serde_json::json!({ "models": models })))
+}
+
+async fn ollama_show(
+    State(state): State<Arc<RuntimeState>>,
+    Json(req): Json<serde_json::Value>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    ha_guard(&state)?;
+    let name = req
+        .get("name")
+        .or_else(|| req.get("model"))
+        .and_then(serde_json::Value::as_str)
+        .unwrap_or("");
+    let arch = resolve_model_path(&state, name)
+        .ok()
+        .and_then(|p| usbuddy_core::gguf::read_arch_meta(&p));
+    let family = arch
+        .as_ref()
+        .map(|a| a.architecture.clone())
+        .unwrap_or_else(|| "llama".into());
+    let ctx_len = arch.as_ref().map(|a| a.context_length).unwrap_or(8_192);
+    let mut model_info = serde_json::Map::new();
+    model_info.insert(
+        "general.architecture".into(),
+        serde_json::Value::String(family.clone()),
+    );
+    model_info.insert(
+        format!("{family}.context_length"),
+        serde_json::json!(ctx_len),
+    );
+    Ok(Json(serde_json::json!({
+        "modelfile": "",
+        "parameters": "",
+        "template": "",
+        "details": {
+            "format": "gguf",
+            "family": family,
+            "families": [family],
+        },
+        "model_info": model_info,
+        "capabilities": ["completion", "tools"],
+    })))
+}
+
+async fn ollama_chat(
+    State(state): State<Arc<RuntimeState>>,
+    body: Body,
+) -> Result<Response, AppError> {
+    ollama_inference(state, body, false).await
+}
+
+async fn ollama_generate(
+    State(state): State<Arc<RuntimeState>>,
+    body: Body,
+) -> Result<Response, AppError> {
+    ollama_inference(state, body, true).await
+}
+
+async fn ollama_inference(
+    state: Arc<RuntimeState>,
+    body: Body,
+    is_generate: bool,
+) -> Result<Response, AppError> {
+    let prefs = ha_guard(&state)?;
+    touch_activity(&state);
+
+    let body_bytes = axum::body::to_bytes(body, BRIDGE_BODY_LIMIT_BYTES)
+        .await
+        .map_err(|e| AppError::bad_request(format!("request body too large or unreadable: {e}")))?;
+    let req_json: serde_json::Value = serde_json::from_slice(&body_bytes)
+        .map_err(|e| AppError::bad_request(format!("invalid JSON body: {e}")))?;
+
+    let (openai_req, stream, requested_ctx) = if is_generate {
+        ollama::ollama_generate_to_openai_request(&req_json).map_err(AppError::bad_request)?
+    } else {
+        ollama::ollama_chat_to_openai_request(&req_json).map_err(AppError::bad_request)?
+    };
+
+    let requested_model = req_json
+        .get("model")
+        .and_then(serde_json::Value::as_str)
+        .map(str::to_string);
+    let ctx_tokens = requested_ctx.unwrap_or(prefs.bridge_ctx_tokens);
+    let served_model = ensure_bridge_model(&state, requested_model.as_deref(), ctx_tokens).await?;
+    touch_activity(&state);
+
+    let client = reqwest::Client::new();
+    let upstream = format!("http://127.0.0.1:{}/v1/chat/completions", state.llama_port);
+    let resp = client
+        .post(&upstream)
+        .json(&openai_req)
+        .send()
+        .await
+        .map_err(|e| AppError::bad_gateway(format!("llama-server unreachable: {e}")))?;
+
+    if !resp.status().is_success() {
+        let status =
+            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let text = resp.text().await.unwrap_or_default();
+        return Err(AppError {
+            status,
+            message: text,
+            openai_type: None,
+        });
+    }
+
+    if !stream {
+        let oai_json: serde_json::Value = resp
+            .json()
+            .await
+            .map_err(|e| AppError::bad_gateway(format!("invalid upstream JSON: {e}")))?;
+        let mut out = ollama::openai_to_ollama_chat_response(&oai_json, &served_model);
+        if is_generate {
+            let text = out["message"]["content"].as_str().unwrap_or("").to_string();
+            out = serde_json::json!({
+                "model": served_model,
+                "created_at": "2026-01-01T00:00:00Z",
+                "response": text,
+                "done": true,
+                "done_reason": "stop",
+                "prompt_eval_count": out["prompt_eval_count"],
+                "eval_count": out["eval_count"],
+            });
+        }
+        return Ok(Json(out).into_response());
+    }
+
+    let mut byte_stream = resp.bytes_stream();
+    let mut translator = ollama::OllamaNdjsonTranslator::new(served_model, is_generate);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(32);
+
+    tokio::spawn(async move {
+        while let Some(item) = byte_stream.next().await {
+            match item {
+                Ok(chunk) => {
+                    let lines = translator.push_bytes(&chunk);
+                    if !lines.is_empty()
+                        && tx.send(Ok(axum::body::Bytes::from(lines))).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
+                    return;
+                }
+            }
+        }
+        let tail = translator.finish();
+        if !tail.is_empty() {
+            let _ = tx.send(Ok(axum::body::Bytes::from(tail))).await;
+        }
+    });
+
+    let stream_body = Body::from_stream(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)));
+    Ok((
+        [
+            (header::CONTENT_TYPE, "application/x-ndjson"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        stream_body,
+    )
+        .into_response())
+}
+
+// ---------------------------------------------------------------------------
 // Route handlers — bridge control (used by the chat UI's settings panel)
 // ---------------------------------------------------------------------------
 
@@ -2114,6 +2503,7 @@ fn bridge_info(state: &RuntimeState, create_token: bool) -> Result<BridgeInfo, A
     let token_locked = bridge_token_is_sealed_and_locked(state);
     Ok(BridgeInfo {
         enabled: prefs.bridge_enabled,
+        ha_enabled: state.ha_override || prefs.ha_enabled,
         ctx_tokens: prefs.bridge_ctx_tokens,
         base_url: format!("http://127.0.0.1:{}/v1", state.port),
         token: bridge_token(state, create_token)?,
@@ -2438,6 +2828,7 @@ struct LaunchResponse {
 #[derive(Debug, Serialize)]
 struct BridgeInfo {
     enabled: bool,
+    ha_enabled: bool,
     ctx_tokens: u32,
     /// What the user pastes into their editor's "base URL" field.
     base_url: String,

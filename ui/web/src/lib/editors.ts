@@ -160,6 +160,27 @@ export const EDITOR_TARGETS: EditorTarget[] = [
         },
     },
     {
+        id: "home-assistant",
+        tokenInSnippet: false,
+        label: "Home Assistant",
+        where: "Settings → Devices & Services → Add Integration → Ollama",
+        language: "bash",
+        steps: [
+            "Turn on Home Assistant (Ollama API) above — or launch headless with `--homeassistant --bind 0.0.0.0` on a Raspberry Pi / server.",
+            "In Home Assistant, add the built-in Ollama integration and enter the host URL (no token needed for Ollama; no HACS required).",
+            "Pick your USBuddy model under Settings → Voice Assistants and enable Control Home Assistant for local tool calling.",
+        ],
+        snippet: (c) => {
+            const origin = c.baseUrl.replace(/\/v1\/?$/, "");
+            return [
+                `# Home Assistant Ollama integration URL: ${origin}`,
+                `# (OpenAI endpoint also available at ${c.baseUrl})`,
+                `# Headless Raspberry Pi / server launch (preloads ${c.model}):`,
+                `usbuddy-runtime serve --drive /mnt/usbuddy --bind 0.0.0.0 --headless --homeassistant --preload ${c.model} --idle-timeout-secs 0`,
+            ].join("\n");
+        },
+    },
+    {
         id: "shell",
         tokenInSnippet: true,
         label: "Shell / Aider",

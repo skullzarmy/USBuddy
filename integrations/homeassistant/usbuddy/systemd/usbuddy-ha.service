@@ -1,0 +1,23 @@
+# Example systemd unit for Raspberry Pi OS / Debian / Ubuntu servers running
+# Home Assistant Container or Core.
+#
+# Install:
+#   sudo cp usbuddy-ha.service /etc/systemd/system/
+#   sudo systemctl daemon-reload
+#   sudo systemctl enable --now usbuddy-ha
+#
+# Adjust `/mnt/usbuddy` to wherever your USBuddy stick is mounted.
+
+[Unit]
+Description=USBuddy Local AI Inference for Home Assistant
+After=network-online.target local-fs.target
+Wants=network-online.target
+
+[Service]
+Type=simple
+ExecStart=/bin/bash -c 'ACTIVE=$(sed -n "s/.*\"active\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" /mnt/usbuddy/current.json | head -1); ARCH=$(uname -m | sed -e s/x86_64/x64/ -e s/aarch64/arm64/); exec "/mnt/usbuddy/versions/$ACTIVE/bin/linux-$ARCH/usbuddy-runtime" serve --drive /mnt/usbuddy --bind 0.0.0.0 --port 8765 --headless --homeassistant --preload auto --idle-timeout-secs 0'
+Restart=on-failure
+RestartSec=5
+
+[Install]
+WantedBy=multi-user.target

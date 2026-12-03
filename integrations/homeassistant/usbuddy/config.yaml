@@ -1,0 +1,27 @@
+name: USBuddy Local AI
+version: "0.1.4"
+slug: usbuddy
+description: Plug-and-play local LLM inference off your USBuddy USB stick for Home Assistant Assist (Ollama + OpenAI compatible)
+url: https://github.com/skullzarmy/USBuddy/blob/main/docs/HOME-ASSISTANT.md
+arch:
+  - aarch64
+  - amd64
+startup: services
+boot: auto
+init: false
+host_network: false
+ports:
+  8765/tcp: 8765
+ports_description:
+  8765/tcp: USBuddy Ollama + OpenAI API port
+map:
+  - media:rw
+  - share:ro
+options:
+  drive_path: ""
+  preload_model: "auto"
+  idle_timeout_secs: 0
+schema:
+  drive_path: str?
+  preload_model: str?
+  idle_timeout_secs: int(0,86400)

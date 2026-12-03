@@ -9,6 +9,7 @@
 [Architecture](docs/ARCHITECTURE.md) ·
 [Catalog spec](docs/CATALOG-SPEC.md) ·
 [Editor integration](docs/EDITOR-INTEGRATION.md) ·
+[Home Assistant](docs/HOME-ASSISTANT.md) ·
 [Footprint](docs/FOOTPRINT.md) ·
 [Verification](docs/VERIFICATION.md)
 
@@ -149,6 +150,16 @@ unpacked Manifest V3 extension in Chrome, Edge, Brave, or Arc. It uses
 `activeTab` only (zero background tracking), talks strictly to your
 token-gated `127.0.0.1:8765/v1` bridge, and supports one-click **Read current
 tab** + human-in-the-loop **Insert into focused box**.
+
+### Home Assistant Local AI (Raspberry Pi & Servers)
+
+Plug your USBuddy stick into a Raspberry Pi, Home Assistant Green/Yellow, or
+Linux server and run it headless with `--homeassistant` (or via the included
+[Home Assistant OS Add-on](integrations/homeassistant/usbuddy/config.yaml)).
+USBuddy serves Home Assistant's native **Ollama API** (`/api/tags`, `/api/show`,
+`/api/chat`, `/api/generate`) with smart-home tool calling — zero HACS required.
+Full plug-and-play setup for HA OS, Docker/Linux, and LAN GPU hosts is in
+[docs/HOME-ASSISTANT.md](docs/HOME-ASSISTANT.md).
 
 ## Status
 

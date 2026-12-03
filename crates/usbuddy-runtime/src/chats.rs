@@ -49,6 +49,11 @@ pub struct RuntimePrefs {
     /// passes the combined RAM-fit gate.
     #[serde(default)]
     pub speculative_decoding: bool,
+    /// Enable the Home Assistant / Ollama-compatible local API (`/api/tags`,
+    /// `/api/show`, `/api/chat`, `/api/generate`, `/api/version`). Off by
+    /// default so nothing is exposed until the user opts in.
+    #[serde(default)]
+    pub ha_enabled: bool,
 }
 
 fn default_bridge_ctx_tokens() -> u32 {
@@ -63,6 +68,7 @@ impl Default for RuntimePrefs {
             bridge_ctx_tokens: default_bridge_ctx_tokens(),
             kv_cache_type: KvCacheType::F16,
             speculative_decoding: false,
+            ha_enabled: false,
         }
     }
 }
@@ -78,6 +84,7 @@ pub struct RuntimePrefsPatch {
     pub bridge_ctx_tokens: Option<u32>,
     pub kv_cache_type: Option<KvCacheType>,
     pub speculative_decoding: Option<bool>,
+    pub ha_enabled: Option<bool>,
 }
 
 impl RuntimePrefs {
@@ -96,6 +103,9 @@ impl RuntimePrefs {
         }
         if let Some(v) = patch.speculative_decoding {
             self.speculative_decoding = v;
+        }
+        if let Some(v) = patch.ha_enabled {
+            self.ha_enabled = v;
         }
     }
 
@@ -319,6 +329,7 @@ mod tests {
             bridge_ctx_tokens: 32_768,
             kv_cache_type: KvCacheType::Q8_0,
             speculative_decoding: true,
+            ha_enabled: false,
         };
         // The chat header only ever sends save_chats — it must not reset the
         // bridge settings it knows nothing about.
