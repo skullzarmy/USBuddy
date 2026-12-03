@@ -10,7 +10,7 @@ members = [
 resolver = "2"
 
 [workspace.package]
-version = "0.1.3"
+version = "0.1.5"
 edition = "2024"
 license = "Apache-2.0"
 authors = ["Joe Peterson <opensource@skullzarmy.dev>"]
@@ -21,11 +21,13 @@ anyhow = "1.0.102"
 argon2 = "0.5.3"
 axum = { version = "0.8.9", features = ["json"] }
 base64 = "0.22.1"
+bzip2-rs = "0.1.2"
 chacha20poly1305 = "0.10.1"
 clap = { version = "4.6.1", features = ["derive"] }
 flate2 = "1.0.34"
 futures-util = "0.3.32"
 getrandom = "0.3.1"
+libloading = "0.8.6"
 lopdf = { version = "0.35.0", default-features = false, features = ["nom_parser"] }
 reqwest = { version = "0.12.20", features = ["blocking", "stream", "json"] }
 ruzstd = "0.7.3"

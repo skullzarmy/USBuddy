@@ -17,6 +17,11 @@ use usbuddy_core::{
     platform::detect_platform,
     ram::{RamEstimateInput, assess_fit},
     release::load_release_manifest,
+    voice::{
+        DriveProfile, DriveProfileConfig, VoiceEngineKind, VoicePrefs, curated_voice_models,
+        download_voice_model_with_progress, install_voice_engine_with_progress,
+        installed_voice_models, remove_voice_model, voice_engine_statuses,
+    },
 };
 
 /// Default URL from which the catalog snapshot is fetched.
@@ -69,6 +74,16 @@ enum Commands {
         #[command(subcommand)]
         command: EngineCommand,
     },
+    /// Choose the drive's installation profile (`chat-on-the-go`, `home-assistant`, `all-in-one`).
+    Profile {
+        #[command(subcommand)]
+        command: ProfileCommand,
+    },
+    /// Manage local STT & TTS voice engines (Whistle, whisper.cpp, Piper, sherpa-onnx/Kokoro).
+    Voice {
+        #[command(subcommand)]
+        command: VoiceCommand,
+    },
     /// Install the USBuddy runtime onto the drive. By default copies the
     /// locally-built binary for the current host. With `--from-release`,
     /// downloads per-platform runtime binaries from a published GitHub
@@ -116,6 +131,9 @@ enum DriveCommand {
         version: String,
         #[arg(long)]
         catalog: Option<PathBuf>,
+        /// Setup profile: `chat-on-the-go` (default), `home-assistant`, or `all-in-one`.
+        #[arg(long)]
+        profile: Option<String>,
     },
     /// List drop-in .gguf model files discovered on the drive.
     DiscoverModels { drive: PathBuf },
@@ -231,6 +249,53 @@ enum PresetCommand {
     Apply { drive: PathBuf, preset_id: String },
 }
 
+#[derive(Debug, Subcommand)]
+enum ProfileCommand {
+    /// Show the drive's current installation profile.
+    Show { drive: PathBuf },
+    /// Set the drive's installation profile (`chat-on-the-go`, `home-assistant`, `all-in-one`).
+    Set { drive: PathBuf, profile: String },
+}
+
+#[derive(Debug, Subcommand)]
+enum VoiceCommand {
+    /// List available & installed voice engines and voice models on the drive.
+    List {
+        drive: PathBuf,
+        /// Target platform (`host` or `<os>-<arch>`).
+        #[arg(long, default_value = "host")]
+        target: String,
+    },
+    /// Download and install a voice engine (`whistle`, `whisper`, `piper`, `sherpa-onnx`, or `all`).
+    InstallEngine {
+        drive: PathBuf,
+        engine: String,
+        /// Target platform (`host`, `all`, or `<os>-<arch>`).
+        #[arg(long, default_value = "host")]
+        target: String,
+    },
+    /// Download and SHA256-verify a curated voice model (`whistle-multilingual`, `piper-en-us-lessac-medium`, `kokoro-en-v0_19`, etc.).
+    Download { drive: PathBuf, model_id: String },
+    /// Remove an installed voice model from the drive.
+    Remove { drive: PathBuf, model_id: String },
+    /// Set active STT / TTS models, Whistle keywords, or Needle 3 hybrid routing options.
+    SetActive {
+        drive: PathBuf,
+        #[arg(long)]
+        stt: Option<String>,
+        #[arg(long)]
+        tts: Option<String>,
+        #[arg(long)]
+        keywords: Option<String>,
+        /// Enable or disable Needle 3 fast-path tool routing before llama-server.
+        #[arg(long)]
+        needle_fast_path: Option<bool>,
+        /// Turn-2 reply mode after a Needle 3 tool call (`chat-llm` or `fast-confirm`).
+        #[arg(long)]
+        needle_reply_mode: Option<String>,
+    },
+}
+
 impl From<ScopeArg> for LicenseScope {
     fn from(value: ScopeArg) -> Self {
         match value {
@@ -259,11 +324,20 @@ fn main() -> anyhow::Result<()> {
                 drive,
                 version,
                 catalog,
+                profile,
             } => {
                 let layout = DriveLayout::new(&drive);
                 layout.initialize_structure(&version)?;
                 if let Some(catalog) = catalog {
                     fs::copy(catalog, layout.catalog_path())?;
+                }
+                if let Some(raw_profile) = profile {
+                    let parsed = DriveProfile::parse(&raw_profile).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "unknown profile '{raw_profile}' (expected chat-on-the-go, home-assistant, or all-in-one)"
+                        )
+                    })?;
+                    DriveProfileConfig::for_profile(parsed).save(&layout)?;
                 }
                 print_json(&layout.read_current()?)?;
             }
@@ -737,6 +811,163 @@ fn main() -> anyhow::Result<()> {
             })?;
             print_json(&serde_json::json!({ "runtime": dest, "platform": host_bin_dir }))?;
         }
+
+        Commands::Profile { command } => match command {
+            ProfileCommand::Show { drive } => {
+                let layout = DriveLayout::new(&drive);
+                print_json(&DriveProfileConfig::load(&layout))?;
+            }
+            ProfileCommand::Set { drive, profile } => {
+                let layout = DriveLayout::new(&drive);
+                let parsed = DriveProfile::parse(&profile).ok_or_else(|| {
+                    anyhow::anyhow!(
+                        "unknown profile '{profile}' (expected chat-on-the-go, home-assistant, or all-in-one)"
+                    )
+                })?;
+                let cfg = DriveProfileConfig::for_profile(parsed);
+                cfg.save(&layout)?;
+                eprintln!(
+                    "✓ Drive profile set to {} ({})",
+                    parsed.label(),
+                    parsed.summary()
+                );
+                print_json(&cfg)?;
+            }
+        },
+
+        Commands::Voice { command } => match command {
+            VoiceCommand::List { drive, target } => {
+                let layout = DriveLayout::new(&drive);
+                let version = layout
+                    .read_current()
+                    .map(|c| c.active)
+                    .unwrap_or_else(|_| compiled_version().to_string());
+                let sel = EngineSelection::parse(&target)
+                    .with_context(|| format!("invalid target '{target}'"))?;
+                let targets = sel.resolve()?;
+                let t = targets
+                    .first()
+                    .copied()
+                    .unwrap_or(usbuddy_core::engine::EngineTarget::LINUX_X64);
+                let engines = voice_engine_statuses(&layout, &version, t);
+                let installed = installed_voice_models(&layout);
+                let prefs = VoicePrefs::load(&layout);
+                print_json(&serde_json::json!({
+                    "target": t.dir_name(),
+                    "engines": engines,
+                    "installed_models": installed,
+                    "available_models": curated_voice_models(),
+                    "prefs": prefs,
+                }))?;
+            }
+            VoiceCommand::InstallEngine {
+                drive,
+                engine,
+                target,
+            } => {
+                let layout = DriveLayout::new(&drive);
+                let current = layout.read_current().with_context(|| {
+                    format!(
+                        "drive {} is not initialized — run `drive init` first",
+                        drive.display()
+                    )
+                })?;
+                let engines: Vec<VoiceEngineKind> = if engine.eq_ignore_ascii_case("all") {
+                    VoiceEngineKind::ALL.to_vec()
+                } else {
+                    vec![VoiceEngineKind::parse(&engine).ok_or_else(|| {
+                        anyhow::anyhow!(
+                            "unknown voice engine '{engine}' (expected whistle, whisper, piper, sherpa-onnx, or all)"
+                        )
+                    })?]
+                };
+                let sel = EngineSelection::parse(&target)
+                    .with_context(|| format!("invalid target '{target}'"))?;
+                let targets = sel.resolve()?;
+                let mut results = Vec::new();
+                for eng in engines {
+                    for &t in &targets {
+                        if !eng.supports_target(t) {
+                            eprintln!(
+                                "Skipping {} on {} (no upstream binary)",
+                                eng.id(),
+                                t.dir_name()
+                            );
+                            continue;
+                        }
+                        eprintln!("Installing {} for {} …", eng.display_name(), t.dir_name());
+                        let path = install_voice_engine_with_progress(
+                            &layout,
+                            &current.active,
+                            eng,
+                            t,
+                            |_| {},
+                        )?;
+                        eprintln!("✓ Installed {} -> {}", eng.id(), path.display());
+                        results.push(serde_json::json!({
+                            "engine": eng.id(),
+                            "target": t.dir_name(),
+                            "binary": path,
+                        }));
+                    }
+                }
+                print_json(&results)?;
+            }
+            VoiceCommand::Download { drive, model_id } => {
+                let layout = DriveLayout::new(&drive);
+                eprintln!("Downloading voice model '{model_id}' …");
+                let dest = download_voice_model_with_progress(&layout, &model_id, |_| {})?;
+                eprintln!("✓ Verified & installed '{model_id}' -> {}", dest.display());
+                print_json(&serde_json::json!({ "model_id": model_id, "path": dest }))?;
+            }
+            VoiceCommand::Remove { drive, model_id } => {
+                let layout = DriveLayout::new(&drive);
+                let removed = remove_voice_model(&layout, &model_id)?;
+                print_json(&serde_json::json!({ "model_id": model_id, "removed": removed }))?;
+            }
+            VoiceCommand::SetActive {
+                drive,
+                stt,
+                tts,
+                keywords,
+                needle_fast_path,
+                needle_reply_mode,
+            } => {
+                let layout = DriveLayout::new(&drive);
+                let mut prefs = VoicePrefs::load(&layout);
+                if let Some(s) = stt {
+                    prefs.active_stt_model = if s.trim().is_empty() { None } else { Some(s) };
+                }
+                if let Some(t) = tts {
+                    prefs.active_tts_model = if t.trim().is_empty() { None } else { Some(t) };
+                }
+                if let Some(kw) = keywords {
+                    prefs.whistle_keywords = kw
+                        .split(',')
+                        .map(|s| s.trim().to_string())
+                        .filter(|s| !s.is_empty())
+                        .collect();
+                }
+                if let Some(fp) = needle_fast_path {
+                    prefs.needle_fast_path = fp;
+                }
+                if let Some(mode) = needle_reply_mode {
+                    prefs.needle_reply_mode = match mode.trim().to_ascii_lowercase().as_str() {
+                        "chat-llm" | "chat" | "llm" => {
+                            usbuddy_core::voice::NeedleReplyMode::ChatLlm
+                        }
+                        "fast-confirm" | "fast" | "confirm" => {
+                            usbuddy_core::voice::NeedleReplyMode::FastConfirm
+                        }
+                        other => anyhow::bail!(
+                            "unknown needle reply mode '{other}' (expected chat-llm or fast-confirm)"
+                        ),
+                    };
+                }
+                prefs.save(&layout)?;
+                print_json(&prefs)?;
+            }
+        },
     }
     Ok(())
 }

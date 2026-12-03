@@ -17,3 +17,6 @@ semver.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 usbuddy-core = { path = "../usbuddy-core" }
+
+[dev-dependencies]
+tempfile.workspace = true

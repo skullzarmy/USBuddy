@@ -1,0 +1,35 @@
+name: USBuddy Local AI (Experimental)
+version: "0.1.5"
+slug: usbuddy
+description: "[Experimental] Plug-and-play local LLM (Ollama + OpenAI) and Wyoming Voice (Whistle/Whisper STT + Piper/Kokoro TTS) off your USBuddy USB stick"
+url: https://github.com/skullzarmy/USBuddy/blob/main/docs/HOME-ASSISTANT.md
+arch:
+  - aarch64
+  - amd64
+startup: services
+boot: auto
+init: false
+host_network: false
+ports:
+  8765/tcp: 8765
+  10300/tcp: 10300
+  10200/tcp: 10200
+ports_description:
+  8765/tcp: USBuddy Ollama + OpenAI LLM API port
+  10300/tcp: Wyoming STT port (Whistle / whisper.cpp / sherpa-onnx)
+  10200/tcp: Wyoming TTS port (Piper / Kokoro)
+map:
+  - media:rw
+  - share:ro
+options:
+  drive_path: ""
+  preload_model: "auto"
+  idle_timeout_secs: 0
+  wyoming_stt_port: 10300
+  wyoming_tts_port: 10200
+schema:
+  drive_path: str?
+  preload_model: str?
+  idle_timeout_secs: int(0,86400)
+  wyoming_stt_port: int(0,65535)
+  wyoming_tts_port: int(0,65535)

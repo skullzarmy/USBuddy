@@ -6,6 +6,7 @@ import { EDITOR_TARGETS, maskToken, renderSnippet, type BridgeConfig } from "../
 import { cn } from "../lib/utils";
 import { Button } from "./ui/button";
 import { Slider } from "./ui/slider";
+import { Switch } from "./ui/switch";
 import { confirmDialog } from "./ui/confirm-dialog";
 
 const CTX_STEP = 2048;
@@ -49,6 +50,7 @@ export function BridgePanel() {
     const open = useAppStore((s) => s.bridgePanelOpen);
     const setOpen = useAppStore((s) => s.setBridgePanelOpen);
     const setCtxTokens = useAppStore((s) => s.setBridgeCtxTokens);
+    const setHaEnabled = useAppStore((s) => s.setHaEnabled);
     const rotate = useAppStore((s) => s.rotateBridgeKey);
     const model = useAppStore(selectedModel);
 
@@ -129,6 +131,27 @@ export function BridgePanel() {
                                     {bridge.base_url}
                                 </code>
                                 <CopyButton value={bridge.base_url} />
+                            </div>
+                        </Field>
+
+                        <Field label="Home Assistant (Ollama API)">
+                            <div className="flex items-center justify-between gap-3 rounded-md border border-line bg-bg px-3 py-2 text-xs">
+                                <div className="min-w-0">
+                                    <div className="font-medium text-fg">
+                                        {bridge.ha_enabled ? "Ollama API active for Home Assistant" : "Off"}
+                                    </div>
+                                    <div className="text-[11px] text-mute">
+                                        Point Home Assistant’s official Ollama integration at{" "}
+                                        <code className="font-mono text-dim">
+                                            {bridge.base_url.replace(/\/v1\/?$/, "")}
+                                        </code>
+                                        .
+                                    </div>
+                                </div>
+                                <Switch
+                                    checked={bridge.ha_enabled}
+                                    onCheckedChange={(v) => void setHaEnabled(v)}
+                                />
                             </div>
                         </Field>
 

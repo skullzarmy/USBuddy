@@ -123,6 +123,7 @@ interface AppStore {
     clearSessionFiles: () => Promise<void>;
     setUseKnowledge: (use: boolean) => void;
     setBridgeEnabled: (enabled: boolean) => Promise<void>;
+    setHaEnabled: (enabled: boolean) => Promise<void>;
     setBridgeCtxTokens: (tokens: number) => Promise<void>;
     rotateBridgeKey: () => Promise<void>;
     setBridgePanelOpen: (open: boolean) => void;
@@ -582,6 +583,13 @@ export const useAppStore = create<AppStore>((set, get) => {
             const current = get().bridge;
             if (current) set({ bridge: { ...current, enabled } });
             const updated = await putBridge({ bridge_enabled: enabled });
+            if (updated) set({ bridge: updated });
+        },
+
+        setHaEnabled: async (enabled) => {
+            const current = get().bridge;
+            if (current) set({ bridge: { ...current, ha_enabled: enabled } });
+            const updated = await putBridge({ ha_enabled: enabled });
             if (updated) set({ bridge: updated });
         },
 

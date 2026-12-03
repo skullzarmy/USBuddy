@@ -4,6 +4,10 @@
 // running runtime. See docs/EDITOR-INTEGRATION.md for why the protocol is an
 // OpenAI-compatible /v1 endpoint rather than MCP.
 
+// Single toggle for Home Assistant experimental badge in the Web UI.
+// Flip to `false` once live HA hardware testing is complete.
+export const HA_EXPERIMENTAL = true;
+
 export interface BridgeConfig {
     baseUrl: string;
     token: string;
@@ -158,6 +162,51 @@ export const EDITOR_TARGETS: EditorTarget[] = [
                 "claude",
             ].join("\n");
         },
+    },
+    {
+        id: "home-assistant",
+        tokenInSnippet: false,
+        label: HA_EXPERIMENTAL ? "Home Assistant (Experimental)" : "Home Assistant",
+        where: "Settings → Devices & Services → Add Integration → Ollama & Wyoming Protocol",
+        language: "bash",
+        steps: [
+            "Turn on Home Assistant (Ollama API) above — or launch headless with `./USBuddy-HA.sh` (or `--homeassistant --bind 0.0.0.0`) on a Raspberry Pi / server.",
+            "In Home Assistant, add the built-in Ollama integration with the host URL below (no token, no HACS required).",
+            "For local voice (STT + TTS), add the built-in Wyoming Protocol integration on port 10300 (Whistle / whisper.cpp / sherpa-onnx STT) and port 10200 (Piper / Kokoro TTS).",
+        ],
+        snippet: (c) => {
+            const origin = c.baseUrl.replace(/\/v1\/?$/, "");
+            return [
+                `# Home Assistant Ollama URL: ${origin} (OpenAI: ${c.baseUrl})`,
+                `# Home Assistant Wyoming STT (Whistle / Whisper / Moonshine): <host>:10300`,
+                `# Home Assistant Wyoming TTS (Piper / Kokoro):                <host>:10200`,
+                `# Headless Raspberry Pi / server launch (preloads ${c.model}):`,
+                `usbuddy-runtime serve --drive /mnt/usbuddy --bind 0.0.0.0 --headless --homeassistant --preload ${c.model} --idle-timeout-secs 0`,
+            ].join("\n");
+        },
+    },
+    {
+        id: "mimir",
+        tokenInSnippet: true,
+        label: "Mimir (Meetings)",
+        where: "USBuddy × Mimir — 100% local Fathom alternative (github.com/skullzarmy/Mimir)",
+        language: "bash",
+        steps: [
+            "Record calls & meetings locally with Mimir (dual-channel Host + System audio powered by Whistle AI, zero telemetry).",
+            "Select the built-in 'Mimir Meeting Notes' persona in USBuddy Chat, attach or pipe your Mimir transcript, and generate summaries + action items 100% offline.",
+            "Or pipe Mimir's latest transcript straight into USBuddy's OpenAI-compatible bridge:",
+        ],
+        snippet: (c) =>
+            [
+                `# USBuddy × Mimir — 100% Local Meeting Notes (https://github.com/skullzarmy/Mimir)`,
+                `export OPENAI_BASE_URL=${c.baseUrl}`,
+                `export OPENAI_API_KEY=${c.token}`,
+                `export USBUDDY_MODEL=${c.model}`,
+                ``,
+                `# Export your latest Mimir call transcript and summarize locally:`,
+                `mimir latest --format md > /tmp/meeting.md`,
+                `# Drop /tmp/meeting.md into USBuddy Chat (RAM-only) with the "Mimir Meeting Notes" persona!`,
+            ].join("\n"),
     },
     {
         id: "shell",

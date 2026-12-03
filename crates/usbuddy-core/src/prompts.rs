@@ -56,6 +56,13 @@ pub fn builtin_presets() -> Vec<PromptPreset> {
             builtin: true,
         },
         PromptPreset {
+            id: "mimir-meeting-notes".into(),
+            name: "Mimir Meeting Notes".into(),
+            description: "USBuddy × Mimir: turn dual-channel call transcripts into summaries, decisions, and action items".into(),
+            system_prompt: "You are a local meeting-notes assistant paired with Mimir (dual-channel Host/System transcription powered by Whistle AI). Given a meeting transcript, produce: (1) Executive Summary (3-5 bullets), (2) Key Decisions, (3) Action Items with owner and deadline if stated, and (4) Open Questions. Never invent speakers, quotes, or commitments not present in the transcript.".into(),
+            builtin: true,
+        },
+        PromptPreset {
             id: "raw".into(),
             name: "Raw / Unfiltered".into(),
             description: "Minimal framing; lets the model speak without extra guardrails".into(),

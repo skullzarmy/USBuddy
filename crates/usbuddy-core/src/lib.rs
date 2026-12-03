@@ -16,6 +16,7 @@ pub mod ram;
 pub mod release;
 pub mod session_docs;
 pub mod vault;
+pub mod voice;
 pub mod zim;
 
 pub use error::{Result, UsbBuddyError};

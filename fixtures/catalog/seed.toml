@@ -13,6 +13,13 @@
 #     license.url. To pin a known hash instead, add `sha256 = "..."`
 #     inside the `license = { ... }` table.
 #   - Gated models (Llama family) need HF_TOKEN set when running xtask.
+#
+# Note on Moonshot AI / Kimi:
+#   - Kimi K2 (1.04T MoE) and Kimi K3 (2.8T MoE) are open-weight but require
+#     hundreds of GB of RAM/VRAM — far past any USB stick or laptop.
+#   - We ship Kimi's genuinely local-viable MIT open-weight MoE releases:
+#     `Kimi-VL-A3B-Thinking` (16B total / 3B active, ~10.5 GB) and
+#     `Kimi-Linear-48B-A3B` (48B total / 3B active, ~30 GB for 48–64 GB hosts).
 
 [catalog]
 runtime_min = "0.1.0"
@@ -20,19 +27,123 @@ runtime_max = "0.1.99"
 source = "repository"
 
 # ---------------------------------------------------------------------
-# Aligned (default instruct + safety training).
+# Ultra-Light / Raspberry Pi 4 (4 GB RAM) — 0.5–1.3 GB models.
+# Sit cleanly in the Green/Yellow RAM band on a 4 GB Pi 4 running HAOS
+# alongside Whistle (17 MB), Needle 3 (35 MB), and Piper (63 MB).
 # ---------------------------------------------------------------------
 
 [[models]]
-id = "qwen2.5-7b-instruct-q4_k_m"
-family_id = "qwen2.5-7b-instruct"
-display_name = "Qwen 2.5 7B Instruct Q4_K_M"
+id = "qwen3.5-0.8b-q4_k_m"
+family_id = "qwen3.5-0.8b"
+display_name = "Qwen 3.5 0.8B Q4_K_M"
 version = "1"
-hf_repo = "bartowski/Qwen2.5-7B-Instruct-GGUF"
-hf_path = "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+hf_repo = "unsloth/Qwen3.5-0.8B-GGUF"
+hf_path = "Qwen3.5-0.8B-Q4_K_M.gguf"
 prompt_template = "chatml"
-capabilities = ["chat", "function_calling", "json_mode", "long_context"]
-aliases = ["qwen25-7b-q4"]
+capabilities = ["chat", "function_calling", "reasoning"]
+aliases = ["qwen35-0.8b-q4", "pi4-tiny"]
+profile = "aligned"
+license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
+
+[[models]]
+id = "lfm2.5-1.2b-instruct-q4_k_m"
+family_id = "lfm2.5-1.2b-instruct"
+display_name = "Liquid LFM 2.5 1.2B Instruct Q4_K_M"
+version = "1"
+hf_repo = "LiquidAI/LFM2.5-1.2B-Instruct-GGUF"
+hf_path = "LFM2.5-1.2B-Instruct-Q4_K_M.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "function_calling"]
+aliases = ["lfm25-1.2b-q4", "pi4-fast"]
+profile = "aligned"
+license = { spdx = "LicenseRef-LFM-1.0", title = "LFM Open License v1.0", url = "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/raw/main/LICENSE", requires_attribution = false }
+
+[[models]]
+id = "qwen3-1.7b-q4_k_m"
+family_id = "qwen3-1.7b"
+display_name = "Qwen 3 1.7B Q4_K_M"
+version = "1"
+hf_repo = "unsloth/Qwen3-1.7B-GGUF"
+hf_path = "Qwen3-1.7B-Q4_K_M.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "function_calling", "reasoning"]
+aliases = ["qwen3-1.7b-q4"]
+profile = "aligned"
+license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
+
+[[models]]
+id = "qwen3.5-2b-q4_k_m"
+family_id = "qwen3.5-2b"
+display_name = "Qwen 3.5 2B Q4_K_M"
+version = "1"
+hf_repo = "unsloth/Qwen3.5-2B-GGUF"
+hf_path = "Qwen3.5-2B-Q4_K_M.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "function_calling", "json_mode", "reasoning"]
+aliases = ["qwen35-2b-q4", "pi4"]
+profile = "aligned"
+license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
+
+# ---------------------------------------------------------------------
+# Compact 3.8B–4B models.
+# ---------------------------------------------------------------------
+
+[[models]]
+id = "qwen3.5-4b-q4_k_m"
+family_id = "qwen3.5-4b"
+display_name = "Qwen 3.5 4B Q4_K_M"
+version = "1"
+hf_repo = "unsloth/Qwen3.5-4B-GGUF"
+hf_path = "Qwen3.5-4B-Q4_K_M.gguf"
+mmproj_path = "mmproj-F16.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "function_calling", "json_mode", "vision", "reasoning"]
+aliases = ["qwen35-4b-q4"]
+profile = "aligned"
+license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
+
+[[models]]
+id = "phi-4-mini-instruct-q4_k_m"
+family_id = "phi-4-mini-instruct"
+display_name = "Phi-4 Mini 3.8B Instruct Q4_K_M"
+version = "1"
+hf_repo = "unsloth/Phi-4-mini-instruct-GGUF"
+hf_path = "Phi-4-mini-instruct-Q4_K_M.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "function_calling", "reasoning"]
+aliases = ["phi4-mini-q4"]
+profile = "aligned"
+license = { spdx = "MIT", title = "MIT License (Microsoft Phi-4)", url = "https://huggingface.co/microsoft/Phi-4-mini-instruct/raw/main/LICENSE", requires_attribution = false }
+
+# ---------------------------------------------------------------------
+# Aligned 7B–12B general models.
+# ---------------------------------------------------------------------
+
+[[models]]
+id = "qwen3.5-9b-q4_k_m"
+family_id = "qwen3.5-9b"
+display_name = "Qwen 3.5 9B Q4_K_M"
+version = "1"
+hf_repo = "unsloth/Qwen3.5-9B-GGUF"
+hf_path = "Qwen3.5-9B-Q4_K_M.gguf"
+mmproj_path = "mmproj-F16.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "function_calling", "json_mode", "long_context", "vision", "reasoning"]
+aliases = ["qwen35-9b-q4"]
+profile = "aligned"
+license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
+
+[[models]]
+id = "gemma-4-12b-it-q4_k_m"
+family_id = "gemma-4-12b-it"
+display_name = "Gemma 4 12B Instruct Q4_K_M"
+version = "1"
+hf_repo = "unsloth/gemma-4-12b-it-GGUF"
+hf_path = "gemma-4-12b-it-Q4_K_M.gguf"
+mmproj_path = "mmproj-F16.gguf"
+prompt_template = "gemma"
+capabilities = ["chat", "function_calling", "long_context", "vision", "reasoning"]
+aliases = ["gemma4-12b-q4"]
 profile = "aligned"
 license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
 
@@ -46,6 +157,19 @@ hf_path = "Qwen_Qwen3-8B-Q4_K_M.gguf"
 prompt_template = "chatml"
 capabilities = ["chat", "function_calling", "long_context", "reasoning"]
 aliases = ["qwen3-8b-q4"]
+profile = "aligned"
+license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
+
+[[models]]
+id = "qwen2.5-7b-instruct-q4_k_m"
+family_id = "qwen2.5-7b-instruct"
+display_name = "Qwen 2.5 7B Instruct Q4_K_M"
+version = "1"
+hf_repo = "bartowski/Qwen2.5-7B-Instruct-GGUF"
+hf_path = "Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "function_calling", "json_mode", "long_context"]
+aliases = ["qwen25-7b-q4"]
 profile = "aligned"
 license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
 
@@ -94,8 +218,91 @@ gate_url = "https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct"
 license = { spdx = "LicenseRef-Llama-Community", title = "Llama Community License", url = "https://ai.meta.com/llama/license/", requires_attribution = true }
 
 # ---------------------------------------------------------------------
-# Code-specialised.
+# Moonshot AI / Kimi & Fast MoE Powerhouses (16–64 GB RAM hosts).
 # ---------------------------------------------------------------------
+
+[[models]]
+id = "kimi-vl-a3b-thinking-q4_k_m"
+family_id = "kimi-vl-a3b-thinking"
+display_name = "Kimi VL A3B Thinking 2506 Q4_K_M"
+version = "1"
+hf_repo = "ggml-org/Kimi-VL-A3B-Thinking-2506-GGUF"
+hf_path = "Kimi-VL-A3B-Thinking-2506-Q4_K_M.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "reasoning", "long_context"]
+aliases = ["kimi-vl-a3b-q4", "kimi"]
+profile = "aligned"
+license = { spdx = "MIT", title = "MIT License (Moonshot AI Kimi)", url = "https://raw.githubusercontent.com/MoonshotAI/Kimi-VL/main/LICENSE", requires_attribution = false }
+
+[[models]]
+id = "kimi-linear-48b-a3b-q4_k_m"
+family_id = "kimi-linear-48b-a3b"
+display_name = "Kimi Linear 48B-A3B Instruct Q4_K_M"
+version = "1"
+hf_repo = "bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF"
+hf_path = "moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "function_calling", "long_context"]
+aliases = ["kimi-linear-48b-q4"]
+profile = "aligned"
+license = { spdx = "MIT", title = "MIT License (Moonshot AI Kimi)", url = "https://raw.githubusercontent.com/spdx/license-list-data/main/text/MIT.txt", requires_attribution = false }
+
+[[models]]
+id = "gemma-4-26b-a4b-it-q4_k_m"
+family_id = "gemma-4-26b-a4b-it"
+display_name = "Gemma 4 26B-A4B Instruct Q4_K_M"
+version = "1"
+hf_repo = "unsloth/gemma-4-26B-A4B-it-GGUF"
+hf_path = "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+mmproj_path = "mmproj-F16.gguf"
+prompt_template = "gemma"
+capabilities = ["chat", "function_calling", "long_context", "vision", "reasoning"]
+aliases = ["gemma4-26b-q4"]
+profile = "aligned"
+license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
+
+[[models]]
+id = "lfm2.5-24b-a2b-q4_k_xl"
+family_id = "lfm2.5-24b-a2b"
+display_name = "Liquid LFM 2.5 24B-A2B Q4_K_XL"
+version = "1"
+hf_repo = "unsloth/LFM2.5-24B-A2B-GGUF"
+hf_path = "LFM2.5-24B-A2B-UD-Q4_K_XL.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "function_calling", "long_context"]
+aliases = ["lfm25-24b-q4"]
+profile = "aligned"
+license = { spdx = "LicenseRef-LFM-1.0", title = "LFM Open License v1.0", url = "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/raw/main/LICENSE", requires_attribution = false }
+
+# ---------------------------------------------------------------------
+# Code-specialised (for Editor Bridge: Continue, Cline, Roo Code, Claude Code).
+# ---------------------------------------------------------------------
+
+[[models]]
+id = "qwen3-coder-30b-a3b-instruct-q4_k_m"
+family_id = "qwen3-coder-30b-a3b-instruct"
+display_name = "Qwen 3 Coder 30B-A3B Instruct Q4_K_M"
+version = "1"
+hf_repo = "unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF"
+hf_path = "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "code", "function_calling", "long_context"]
+aliases = ["qwen3-coder-30b-q4"]
+profile = "code"
+license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
+
+[[models]]
+id = "devstral-small-2-24b-instruct-q4_k_m"
+family_id = "devstral-small-2-24b-instruct"
+display_name = "Devstral Small 2 24B Instruct Q4_K_M"
+version = "1"
+hf_repo = "unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF"
+hf_path = "Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
+prompt_template = "mistral"
+capabilities = ["chat", "code", "function_calling", "long_context"]
+aliases = ["devstral-24b-q4"]
+profile = "code"
+license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
 
 [[models]]
 id = "qwen2.5-coder-7b-instruct-q4_k_m"
@@ -116,6 +323,19 @@ license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://ww
 # ---------------------------------------------------------------------
 
 [[models]]
+id = "dolphin-3.0-llama3.1-8b-q4_k_m"
+family_id = "dolphin-3.0-llama3.1-8b"
+display_name = "Dolphin 3.0 (Llama 3.1 8B) Q4_K_M"
+version = "1"
+hf_repo = "dphn/Dolphin3.0-Llama3.1-8B-GGUF"
+hf_path = "Dolphin3.0-Llama3.1-8B-Q4_K_M.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "function_calling"]
+aliases = ["dolphin3-8b-q4"]
+profile = "minimally-aligned"
+license = { spdx = "LicenseRef-Llama-Community", title = "Llama Community License", url = "https://ai.meta.com/llama/license/", requires_attribution = true }
+
+[[models]]
 id = "dolphin-2.9.4-llama3.1-8b-q4_k_m"
 family_id = "dolphin-2.9.4-llama3.1-8b"
 display_name = "Dolphin 2.9.4 (Llama 3.1 8B) Q4_K_M"
@@ -130,9 +350,20 @@ license = { spdx = "LicenseRef-Llama-Community", title = "Llama Community Licens
 
 # ---------------------------------------------------------------------
 # Uncensored (abliterated — refusal direction mathematically suppressed).
-# Inspired by the source project that USBuddy forks from. The picker
-# shows a one-time confirmation before any uncensored model is selected.
 # ---------------------------------------------------------------------
+
+[[models]]
+id = "qwen3-30b-a3b-abliterated-q4_k_m"
+family_id = "qwen3-30b-a3b-abliterated"
+display_name = "Qwen 3 30B-A3B Instruct (abliterated) Q4_K_M"
+version = "1"
+hf_repo = "mradermacher/Huihui-Qwen3-30B-A3B-Instruct-2507-abliterated-GGUF"
+hf_path = "Huihui-Qwen3-30B-A3B-Instruct-2507-abliterated.Q4_K_M.gguf"
+prompt_template = "chatml"
+capabilities = ["chat", "function_calling", "long_context"]
+aliases = ["qwen3-30b-abliterated-q4"]
+profile = "uncensored"
+license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
 
 [[models]]
 id = "gemma-2-2b-it-abliterated-q4_k_m"
@@ -172,3 +403,35 @@ capabilities = ["chat", "code"]
 aliases = ["qwen25-coder-7b-abliterated-q4"]
 profile = "uncensored"
 license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
+
+# ---------------------------------------------------------------------
+# System-1 Decision Models (`/v1/systemone` — zero-token Choice/Score/Noul).
+# Open-weight local alternatives to Jev; ideal for Home Assistant automations.
+# ---------------------------------------------------------------------
+
+[[models]]
+id = "laya-q8_0"
+family_id = "laya"
+display_name = "Laya Q8_0"
+version = "1"
+hf_repo = "ggml-org/Laya-GGUF"
+hf_path = "Laya-Q8_0.gguf"
+prompt_template = "systemone"
+capabilities = ["systemone", "decision"]
+aliases = ["laya"]
+profile = "aligned"
+license = { spdx = "Apache-2.0", title = "Apache License 2.0", url = "https://www.apache.org/licenses/LICENSE-2.0.txt", requires_attribution = false }
+
+[[models]]
+id = "liquid-d1-omni-600m-q8_0"
+family_id = "liquid-d1-omni-600m"
+display_name = "Liquid d1-omni 600M Q8_0"
+version = "1"
+hf_repo = "LiquidAI/d1-omni-600M-GGUF"
+hf_path = "d1-omni-600M-Q8_0.gguf"
+mmproj_path = "mmproj-d1-omni-600M-Q8_0.gguf"
+prompt_template = "systemone"
+capabilities = ["systemone", "decision", "vision", "audio"]
+aliases = ["liquid-d1", "d1-omni"]
+profile = "aligned"
+license = { spdx = "LicenseRef-LFM-1.0", title = "LFM Open License v1.0", url = "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/raw/main/LICENSE", requires_attribution = false }

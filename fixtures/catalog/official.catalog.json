@@ -1,6 +1,6 @@
 {
   "schema": "usbuddy.catalog/v1",
-  "generated_at": "2026-09-03T08:53:45Z",
+  "generated_at": "2026-12-03T10:23:21Z",
   "source": "repository",
   "runtime": {
     "min": "0.1.0",
@@ -8,22 +8,22 @@
   },
   "models": [
     {
-      "id": "qwen2.5-7b-instruct-q4_k_m",
-      "family_id": "qwen2.5-7b-instruct",
-      "display_name": "Qwen 2.5 7B Instruct Q4_K_M",
+      "id": "qwen3.5-0.8b-q4_k_m",
+      "family_id": "qwen3.5-0.8b",
+      "display_name": "Qwen 3.5 0.8B Q4_K_M",
       "version": "1",
-      "file_name": "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
-      "sha256": "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
-      "size_bytes": 4683074240,
+      "file_name": "Qwen3.5-0.8B-Q4_K_M.gguf",
+      "sha256": "bd258782e35f7f458f8aced1adc053e6e92e89bc735ba3be89d38a06121dc517",
+      "size_bytes": 532517120,
       "prompt_template": "chatml",
       "capabilities": [
         "chat",
         "function_calling",
-        "json_mode",
-        "long_context"
+        "reasoning"
       ],
       "aliases": [
-        "qwen25-7b-q4"
+        "qwen35-0.8b-q4",
+        "pi4-tiny"
       ],
       "profile": "aligned",
       "license": {
@@ -35,7 +35,253 @@
       },
       "source": {
         "kind": "official",
-        "url": "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
+        "url": "https://huggingface.co/unsloth/Qwen3.5-0.8B-GGUF/resolve/main/Qwen3.5-0.8B-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "lfm2.5-1.2b-instruct-q4_k_m",
+      "family_id": "lfm2.5-1.2b-instruct",
+      "display_name": "Liquid LFM 2.5 1.2B Instruct Q4_K_M",
+      "version": "1",
+      "file_name": "LFM2.5-1.2B-Instruct-Q4_K_M.gguf",
+      "sha256": "b1b3de114215d9507409a662a501a631095a479a419584e8a2ded6304b19b4f5",
+      "size_bytes": 730895168,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "function_calling"
+      ],
+      "aliases": [
+        "lfm25-1.2b-q4",
+        "pi4-fast"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "LicenseRef-LFM-1.0",
+        "title": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/raw/main/LICENSE",
+        "sha256": "9953509cbd8c1c6ce7b06ddf74fcc204a892692316201dd8f7400a84790d4120",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/LiquidAI/LFM2.5-1.2B-Instruct-GGUF/resolve/main/LFM2.5-1.2B-Instruct-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "qwen3-1.7b-q4_k_m",
+      "family_id": "qwen3-1.7b",
+      "display_name": "Qwen 3 1.7B Q4_K_M",
+      "version": "1",
+      "file_name": "Qwen3-1.7B-Q4_K_M.gguf",
+      "sha256": "b139949c5bd74937ad8ed8c8cf3d9ffb1e99c866c823204dc42c0d91fa181897",
+      "size_bytes": 1107409472,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "function_calling",
+        "reasoning"
+      ],
+      "aliases": [
+        "qwen3-1.7b-q4"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/unsloth/Qwen3-1.7B-GGUF/resolve/main/Qwen3-1.7B-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "qwen3.5-2b-q4_k_m",
+      "family_id": "qwen3.5-2b",
+      "display_name": "Qwen 3.5 2B Q4_K_M",
+      "version": "1",
+      "file_name": "Qwen3.5-2B-Q4_K_M.gguf",
+      "sha256": "aaf42c8b7c3cab2bf3d69c355048d4a0ee9973d48f16c731c0520ee914699223",
+      "size_bytes": 1280835840,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "function_calling",
+        "json_mode",
+        "reasoning"
+      ],
+      "aliases": [
+        "qwen35-2b-q4",
+        "pi4"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/unsloth/Qwen3.5-2B-GGUF/resolve/main/Qwen3.5-2B-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "qwen3.5-4b-q4_k_m",
+      "family_id": "qwen3.5-4b",
+      "display_name": "Qwen 3.5 4B Q4_K_M",
+      "version": "1",
+      "file_name": "Qwen3.5-4B-Q4_K_M.gguf",
+      "sha256": "00fe7986ff5f6b463e62455821146049db6f9313603938a70800d1fb69ef11a4",
+      "size_bytes": 2740937888,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "function_calling",
+        "json_mode",
+        "vision",
+        "reasoning"
+      ],
+      "aliases": [
+        "qwen35-4b-q4"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/Qwen3.5-4B-Q4_K_M.gguf"
+      },
+      "mmproj": {
+        "file_name": "mmproj-F16.gguf",
+        "sha256": "cd88edcf8d031894960bb0c9c5b9b7e1fea6ebee02b9f7ce925a00d12891f864",
+        "size_bytes": 672423616,
+        "source": {
+          "kind": "official",
+          "url": "https://huggingface.co/unsloth/Qwen3.5-4B-GGUF/resolve/main/mmproj-F16.gguf"
+        }
+      }
+    },
+    {
+      "id": "phi-4-mini-instruct-q4_k_m",
+      "family_id": "phi-4-mini-instruct",
+      "display_name": "Phi-4 Mini 3.8B Instruct Q4_K_M",
+      "version": "1",
+      "file_name": "Phi-4-mini-instruct-Q4_K_M.gguf",
+      "sha256": "88c00229914083cd112853aab84ed51b87bdf6b9ce42f532d8c85c7c63b1730a",
+      "size_bytes": 2491874272,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "function_calling",
+        "reasoning"
+      ],
+      "aliases": [
+        "phi4-mini-q4"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "MIT",
+        "title": "MIT License (Microsoft Phi-4)",
+        "url": "https://huggingface.co/microsoft/Phi-4-mini-instruct/raw/main/LICENSE",
+        "sha256": "fa8235e5b48faca34e3ca98cf4f694ef08bd216d28b58071a1f85b1d50cb814d",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/unsloth/Phi-4-mini-instruct-GGUF/resolve/main/Phi-4-mini-instruct-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "qwen3.5-9b-q4_k_m",
+      "family_id": "qwen3.5-9b",
+      "display_name": "Qwen 3.5 9B Q4_K_M",
+      "version": "1",
+      "file_name": "Qwen3.5-9B-Q4_K_M.gguf",
+      "sha256": "03b74727a860a56338e042c4420bb3f04b2fec5734175f4cb9fa853daf52b7e8",
+      "size_bytes": 5680522464,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "function_calling",
+        "json_mode",
+        "long_context",
+        "vision",
+        "reasoning"
+      ],
+      "aliases": [
+        "qwen35-9b-q4"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/Qwen3.5-9B-Q4_K_M.gguf"
+      },
+      "mmproj": {
+        "file_name": "mmproj-F16.gguf",
+        "sha256": "f70dc3509053962b0d0d3ee8a7eacebf5d60aa560cad78254ae8698516ae029f",
+        "size_bytes": 918166080,
+        "source": {
+          "kind": "official",
+          "url": "https://huggingface.co/unsloth/Qwen3.5-9B-GGUF/resolve/main/mmproj-F16.gguf"
+        }
+      }
+    },
+    {
+      "id": "gemma-4-12b-it-q4_k_m",
+      "family_id": "gemma-4-12b-it",
+      "display_name": "Gemma 4 12B Instruct Q4_K_M",
+      "version": "1",
+      "file_name": "gemma-4-12b-it-Q4_K_M.gguf",
+      "sha256": "0a270ec9fe6b34f4a0d33992b6135117b484ebc4766ab76b51d4ae8c457e4c42",
+      "size_bytes": 7121861440,
+      "prompt_template": "gemma",
+      "capabilities": [
+        "chat",
+        "function_calling",
+        "long_context",
+        "vision",
+        "reasoning"
+      ],
+      "aliases": [
+        "gemma4-12b-q4"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/gemma-4-12b-it-Q4_K_M.gguf"
+      },
+      "mmproj": {
+        "file_name": "mmproj-F16.gguf",
+        "sha256": "91f086971e56d7a7d8d39e271873fccdb49541bd259d6e02c401a4f1cb7a219e",
+        "size_bytes": 175115840,
+        "source": {
+          "kind": "official",
+          "url": "https://huggingface.co/unsloth/gemma-4-12b-it-GGUF/resolve/main/mmproj-F16.gguf"
+        }
       }
     },
     {
@@ -67,6 +313,37 @@
       "source": {
         "kind": "official",
         "url": "https://huggingface.co/bartowski/Qwen_Qwen3-8B-GGUF/resolve/main/Qwen_Qwen3-8B-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "qwen2.5-7b-instruct-q4_k_m",
+      "family_id": "qwen2.5-7b-instruct",
+      "display_name": "Qwen 2.5 7B Instruct Q4_K_M",
+      "version": "1",
+      "file_name": "Qwen2.5-7B-Instruct-Q4_K_M.gguf",
+      "sha256": "65b8fcd92af6b4fefa935c625d1ac27ea29dcb6ee14589c55a8f115ceaaa1423",
+      "size_bytes": 4683074240,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "function_calling",
+        "json_mode",
+        "long_context"
+      ],
+      "aliases": [
+        "qwen25-7b-q4"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/bartowski/Qwen2.5-7B-Instruct-GGUF/resolve/main/Qwen2.5-7B-Instruct-Q4_K_M.gguf"
       }
     },
     {
@@ -149,7 +426,7 @@
         "spdx": "LicenseRef-Llama-Community",
         "title": "Llama Community License",
         "url": "https://ai.meta.com/llama/license/",
-        "sha256": "ef5217603c007fa39f488de0b6310949a39ae0f7195606bd4920cd7474f9c172",
+        "sha256": "dc771ebbb5322cefdc211aa1498d2f7f4ca762a83b9e35624517e60845c09fc6",
         "requires_attribution": true
       },
       "source": {
@@ -159,6 +436,200 @@
       "auth": {
         "type": "hf_token",
         "gate_url": "https://huggingface.co/meta-llama/Llama-3.1-8B-Instruct"
+      }
+    },
+    {
+      "id": "kimi-vl-a3b-thinking-q4_k_m",
+      "family_id": "kimi-vl-a3b-thinking",
+      "display_name": "Kimi VL A3B Thinking 2506 Q4_K_M",
+      "version": "1",
+      "file_name": "Kimi-VL-A3B-Thinking-2506-Q4_K_M.gguf",
+      "sha256": "72253d82d21c546587139dfd12597d491c25a13c6540d2ce18ca1581967338c5",
+      "size_bytes": 10540747680,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "reasoning",
+        "long_context"
+      ],
+      "aliases": [
+        "kimi-vl-a3b-q4",
+        "kimi"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "MIT",
+        "title": "MIT License (Moonshot AI Kimi)",
+        "url": "https://raw.githubusercontent.com/MoonshotAI/Kimi-VL/main/LICENSE",
+        "sha256": "f0c89806155f93f4ea5cb9e81ef70aad1a7729240132df9706db9584024547db",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/ggml-org/Kimi-VL-A3B-Thinking-2506-GGUF/resolve/main/Kimi-VL-A3B-Thinking-2506-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "kimi-linear-48b-a3b-q4_k_m",
+      "family_id": "kimi-linear-48b-a3b",
+      "display_name": "Kimi Linear 48B-A3B Instruct Q4_K_M",
+      "version": "1",
+      "file_name": "moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf",
+      "sha256": "a1a7d865370652221f937163f7e94c99e1f114861335ba4f8666606843f1620f",
+      "size_bytes": 30061058720,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "function_calling",
+        "long_context"
+      ],
+      "aliases": [
+        "kimi-linear-48b-q4"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "MIT",
+        "title": "MIT License (Moonshot AI Kimi)",
+        "url": "https://raw.githubusercontent.com/spdx/license-list-data/main/text/MIT.txt",
+        "sha256": "b05785f9f18e6716bab63424b11454513b9943a222595b70411009202fc592b5",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/bartowski/moonshotai_Kimi-Linear-48B-A3B-Instruct-GGUF/resolve/main/moonshotai_Kimi-Linear-48B-A3B-Instruct-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "gemma-4-26b-a4b-it-q4_k_m",
+      "family_id": "gemma-4-26b-a4b-it",
+      "display_name": "Gemma 4 26B-A4B Instruct Q4_K_M",
+      "version": "1",
+      "file_name": "gemma-4-26B-A4B-it-UD-Q4_K_M.gguf",
+      "sha256": "f2c28b3dc4776931ac6f879e11f203dec637ea0f14267a86ec8f6165f63f293f",
+      "size_bytes": 16947541728,
+      "prompt_template": "gemma",
+      "capabilities": [
+        "chat",
+        "function_calling",
+        "long_context",
+        "vision",
+        "reasoning"
+      ],
+      "aliases": [
+        "gemma4-26b-q4"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/gemma-4-26B-A4B-it-UD-Q4_K_M.gguf"
+      },
+      "mmproj": {
+        "file_name": "mmproj-F16.gguf",
+        "sha256": "418a6d8723067cd712235facbbc5cba6c8fbbd413fc1292d2aace5a027d5a42f",
+        "size_bytes": 1193058784,
+        "source": {
+          "kind": "official",
+          "url": "https://huggingface.co/unsloth/gemma-4-26B-A4B-it-GGUF/resolve/main/mmproj-F16.gguf"
+        }
+      }
+    },
+    {
+      "id": "lfm2.5-24b-a2b-q4_k_xl",
+      "family_id": "lfm2.5-24b-a2b",
+      "display_name": "Liquid LFM 2.5 24B-A2B Q4_K_XL",
+      "version": "1",
+      "file_name": "LFM2.5-24B-A2B-UD-Q4_K_XL.gguf",
+      "sha256": "a235d23638cc5549cb1ff61da7522c8a7e97f056f27093462a1e56f35aba91d8",
+      "size_bytes": 14876901632,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "function_calling",
+        "long_context"
+      ],
+      "aliases": [
+        "lfm25-24b-q4"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "LicenseRef-LFM-1.0",
+        "title": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/raw/main/LICENSE",
+        "sha256": "9953509cbd8c1c6ce7b06ddf74fcc204a892692316201dd8f7400a84790d4120",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/unsloth/LFM2.5-24B-A2B-GGUF/resolve/main/LFM2.5-24B-A2B-UD-Q4_K_XL.gguf"
+      }
+    },
+    {
+      "id": "qwen3-coder-30b-a3b-instruct-q4_k_m",
+      "family_id": "qwen3-coder-30b-a3b-instruct",
+      "display_name": "Qwen 3 Coder 30B-A3B Instruct Q4_K_M",
+      "version": "1",
+      "file_name": "Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf",
+      "sha256": "fadc3e5f8d42bf7e894a785b05082e47daee4df26680389817e2093056f088ad",
+      "size_bytes": 18556689568,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "code",
+        "function_calling",
+        "long_context"
+      ],
+      "aliases": [
+        "qwen3-coder-30b-q4"
+      ],
+      "profile": "code",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/unsloth/Qwen3-Coder-30B-A3B-Instruct-GGUF/resolve/main/Qwen3-Coder-30B-A3B-Instruct-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "devstral-small-2-24b-instruct-q4_k_m",
+      "family_id": "devstral-small-2-24b-instruct",
+      "display_name": "Devstral Small 2 24B Instruct Q4_K_M",
+      "version": "1",
+      "file_name": "Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf",
+      "sha256": "d14ba9edee1bb4c4996a726deb81e49ae81800a3216f0774634238c380aee496",
+      "size_bytes": 14334446752,
+      "prompt_template": "mistral",
+      "capabilities": [
+        "chat",
+        "code",
+        "function_calling",
+        "long_context"
+      ],
+      "aliases": [
+        "devstral-24b-q4"
+      ],
+      "profile": "code",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/unsloth/Devstral-Small-2-24B-Instruct-2512-GGUF/resolve/main/Devstral-Small-2-24B-Instruct-2512-Q4_K_M.gguf"
       }
     },
     {
@@ -192,6 +663,35 @@
       }
     },
     {
+      "id": "dolphin-3.0-llama3.1-8b-q4_k_m",
+      "family_id": "dolphin-3.0-llama3.1-8b",
+      "display_name": "Dolphin 3.0 (Llama 3.1 8B) Q4_K_M",
+      "version": "1",
+      "file_name": "Dolphin3.0-Llama3.1-8B-Q4_K_M.gguf",
+      "sha256": "4c001f29d4edbd9327a6df8e16e2b7907a64e0e31b0a7abe9c779a96773f304e",
+      "size_bytes": 4920745856,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "function_calling"
+      ],
+      "aliases": [
+        "dolphin3-8b-q4"
+      ],
+      "profile": "minimally-aligned",
+      "license": {
+        "spdx": "LicenseRef-Llama-Community",
+        "title": "Llama Community License",
+        "url": "https://ai.meta.com/llama/license/",
+        "sha256": "dc771ebbb5322cefdc211aa1498d2f7f4ca762a83b9e35624517e60845c09fc6",
+        "requires_attribution": true
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/dphn/Dolphin3.0-Llama3.1-8B-GGUF/resolve/main/Dolphin3.0-Llama3.1-8B-Q4_K_M.gguf"
+      }
+    },
+    {
       "id": "dolphin-2.9.4-llama3.1-8b-q4_k_m",
       "family_id": "dolphin-2.9.4-llama3.1-8b",
       "display_name": "Dolphin 2.9.4 (Llama 3.1 8B) Q4_K_M",
@@ -211,12 +711,42 @@
         "spdx": "LicenseRef-Llama-Community",
         "title": "Llama Community License",
         "url": "https://ai.meta.com/llama/license/",
-        "sha256": "ef5217603c007fa39f488de0b6310949a39ae0f7195606bd4920cd7474f9c172",
+        "sha256": "dc771ebbb5322cefdc211aa1498d2f7f4ca762a83b9e35624517e60845c09fc6",
         "requires_attribution": true
       },
       "source": {
         "kind": "official",
         "url": "https://huggingface.co/bartowski/dolphin-2.9.4-llama3.1-8b-GGUF/resolve/main/dolphin-2.9.4-llama3.1-8b-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "qwen3-30b-a3b-abliterated-q4_k_m",
+      "family_id": "qwen3-30b-a3b-abliterated",
+      "display_name": "Qwen 3 30B-A3B Instruct (abliterated) Q4_K_M",
+      "version": "1",
+      "file_name": "Huihui-Qwen3-30B-A3B-Instruct-2507-abliterated.Q4_K_M.gguf",
+      "sha256": "c83692caa1226fe5747cd6f81ccfc51e6e5fcd390a38c1ae010b6b472a829b40",
+      "size_bytes": 18556687008,
+      "prompt_template": "chatml",
+      "capabilities": [
+        "chat",
+        "function_calling",
+        "long_context"
+      ],
+      "aliases": [
+        "qwen3-30b-abliterated-q4"
+      ],
+      "profile": "uncensored",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/mradermacher/Huihui-Qwen3-30B-A3B-Instruct-2507-abliterated-GGUF/resolve/main/Huihui-Qwen3-30B-A3B-Instruct-2507-abliterated.Q4_K_M.gguf"
       }
     },
     {
@@ -239,7 +769,7 @@
         "spdx": "LicenseRef-Gemma",
         "title": "Gemma Terms of Use",
         "url": "https://ai.google.dev/gemma/terms",
-        "sha256": "1de1f7f535866b60decbc89a11099c22e8a3ceb4cb0e053adb841c0a247847da",
+        "sha256": "1fcded8c53229f5114ea0b2c25cf2072651f7d08424125fb51985014e2d59c49",
         "requires_attribution": true
       },
       "source": {
@@ -302,6 +832,76 @@
       "source": {
         "kind": "official",
         "url": "https://huggingface.co/bartowski/Qwen2.5-Coder-7B-Instruct-abliterated-GGUF/resolve/main/Qwen2.5-Coder-7B-Instruct-abliterated-Q4_K_M.gguf"
+      }
+    },
+    {
+      "id": "laya-q8_0",
+      "family_id": "laya",
+      "display_name": "Laya Q8_0",
+      "version": "1",
+      "file_name": "Laya-Q8_0.gguf",
+      "sha256": "ac6a51fd7a7907bc9dd61e85f7e6b989f57a635e2232a8f0345f5c51ca6cb3ea",
+      "size_bytes": 449397728,
+      "prompt_template": "systemone",
+      "capabilities": [
+        "systemone",
+        "decision"
+      ],
+      "aliases": [
+        "laya"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "Apache-2.0",
+        "title": "Apache License 2.0",
+        "url": "https://www.apache.org/licenses/LICENSE-2.0.txt",
+        "sha256": "cfc7749b96f63bd31c3c42b5c471bf756814053e847c10f3eb003417bc523d30",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/ggml-org/Laya-GGUF/resolve/main/Laya-Q8_0.gguf"
+      }
+    },
+    {
+      "id": "liquid-d1-omni-600m-q8_0",
+      "family_id": "liquid-d1-omni-600m",
+      "display_name": "Liquid d1-omni 600M Q8_0",
+      "version": "1",
+      "file_name": "d1-omni-600M-Q8_0.gguf",
+      "sha256": "cd94463f4cac9c700ec6750df8df005bb6846de410e159d1f5e985e1171693d3",
+      "size_bytes": 407207584,
+      "prompt_template": "systemone",
+      "capabilities": [
+        "systemone",
+        "decision",
+        "vision",
+        "audio"
+      ],
+      "aliases": [
+        "liquid-d1",
+        "d1-omni"
+      ],
+      "profile": "aligned",
+      "license": {
+        "spdx": "LicenseRef-LFM-1.0",
+        "title": "LFM Open License v1.0",
+        "url": "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/raw/main/LICENSE",
+        "sha256": "9953509cbd8c1c6ce7b06ddf74fcc204a892692316201dd8f7400a84790d4120",
+        "requires_attribution": false
+      },
+      "source": {
+        "kind": "official",
+        "url": "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/resolve/main/d1-omni-600M-Q8_0.gguf"
+      },
+      "mmproj": {
+        "file_name": "mmproj-d1-omni-600M-Q8_0.gguf",
+        "sha256": "df887978550cdbb45f0f57d7b436a0f844689f9f561395a144ced500606c3a89",
+        "size_bytes": 262791232,
+        "source": {
+          "kind": "official",
+          "url": "https://huggingface.co/LiquidAI/d1-omni-600M-GGUF/resolve/main/mmproj-d1-omni-600M-Q8_0.gguf"
+        }
       }
     }
   ],

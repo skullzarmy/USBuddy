@@ -9,6 +9,7 @@
 [Architecture](docs/ARCHITECTURE.md) ·
 [Catalog spec](docs/CATALOG-SPEC.md) ·
 [Editor integration](docs/EDITOR-INTEGRATION.md) ·
+[Home Assistant](docs/HOME-ASSISTANT.md) ·
 [Footprint](docs/FOOTPRINT.md) ·
 [Verification](docs/VERIFICATION.md)
 
@@ -49,7 +50,8 @@ Rust binary. That's the entire stack.
 | **Atomic upgrades & rollback** | Yes (`versions/` + `current.json`) | Host updater | Re-download whole binary+weights | Manual | Vendor-locked |
 | **Verifiable trust root** | SHA256 on launch + SBOM + SLSA | Partial / closed (LM Studio) | Checksums | None | Closed black box |
 | **On-drive encryption** | Optional Argon2id + XChaCha20 vault | Host disk | No | No | Proprietary |
-| **Editor / Agent bridge** | OpenAI `/v1` + Anthropic `/v1/messages` + Local Privacy MCP | OpenAI / Anthropic (host daemon) | OpenAI + Anthropic | Rarely | No |
+| **Editor / Agent bridge** | OpenAI `/v1` + Anthropic `/v1/messages` + `/v1/systemone` + Local Privacy MCP | OpenAI / Anthropic (host daemon) | OpenAI + Anthropic | Rarely | No |
+| **Local Voice & Tool Router** | Whistle + whisper.cpp + Piper + Kokoro + Needle 3 (zero Python, Wyoming TCP) | None built-in | No | DIY | No |
 
 ## Quickstart
 
@@ -60,11 +62,13 @@ cargo build --release --workspace
 cargo run -p usbuddy-installer-gui
 ```
 
-The installer GUI prepares a real USB drive or any folder you point it
-at — including one-click **Stick Presets** (*Pocket Essential 16 GB+*,
-*Developer Stick 32–64 GB*, *Field & Unfiltered Kit 64 GB+*). Once it's
-done, double-click `USBuddy.command` / `.bat` / `.sh` at the drive's
-root and the chat UI opens in your browser at `http://127.0.0.1:8765`.
+The installer GUI walks you through preparing a USB drive (or any folder) with **4 Installation Modes**:
+- **Chat on the Go** — Portable desktop/laptop chat UI with optional **Whistle** local speech input.
+- **Home Assistant Appliance *(Experimental)*** — Headless Raspberry Pi / Linux server stick (`USBuddy-HA.sh`) with Ollama LLM + **Needle 3** fast-path tool calling + Wyoming STT/TTS.
+- **USBuddy × Mimir (Meeting Notes)** — Co-branded 100% local Fathom alternative paired with [Mimir](https://github.com/skullzarmy/Mimir) + **Whistle AI**.
+- **All-in-One** — Desktop Chat + Mimir Meeting Notes + Home Assistant on a single stick.
+
+Pick a one-click **Stick Preset** (*Pocket Essential 16 GB+*, *Developer Stick 32–64 GB*, *Field & Unfiltered Kit 64 GB+*), optionally add local voice & tool-router packs on the **`3 · Voice`** tab, then double-click `USBuddy.command` / `.bat` / `.sh` at the drive's root (or `./USBuddy-HA.sh` on a headless Pi).
 
 CLI and TUI installers are also available (`usbuddy-installer-cli`,
 `usbuddy-installer-tui`) — same Rust core, different surface.
@@ -98,8 +102,12 @@ are in [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md).
 
 ## Models, knowledge & chat features
 
-USBuddy ships a curated catalog covering Qwen 2.5 7B Instruct, Mistral
-7B v0.3, Llama 3.1 8B (gated), Qwen 2.5 Coder 7B, and Dolphin 2.9.4.
+USBuddy ships a curated 24-model catalog covering **Qwen 3.5** (4B / 9B with vision),
+**Gemma 4** (12B & 26B-A4B MoE with vision, Apache-2.0), **Moonshot Kimi**
+(`Kimi-VL-A3B-Thinking` & `Kimi-Linear-48B-A3B`, MIT), **Qwen 3 Coder 30B-A3B**,
+**Devstral Small 2 24B**, **Phi-4 Mini**, **Liquid LFM 2.5 24B-A2B**,
+**DeepSeek R1 distill**, **Dolphin 3.0**, **abliterated/uncensored** variants,
+and **System-1 decision models** (**Laya** & **Liquid d1-omni 600M**).
 Drop any `.gguf` into the drive's `models/` directory and it's
 discovered as a community model. Uncensored models, custom finetunes,
 specialized weights — your stick, your rules. No preachy guardrails.
@@ -149,6 +157,35 @@ unpacked Manifest V3 extension in Chrome, Edge, Brave, or Arc. It uses
 `activeTab` only (zero background tracking), talks strictly to your
 token-gated `127.0.0.1:8765/v1` bridge, and supports one-click **Read current
 tab** + human-in-the-loop **Insert into focused box**.
+
+### Local Voice (STT & TTS) & Speech Input
+
+USBuddy bundles SHA256-verified, zero-Python local voice engines straight into the USB shadow tree — selectable on the **`3 · Voice`** installer page (and via `usbuddy-installer-cli voice`):
+
+- **Speech-to-Text (STT):** **Whistle** (Cactus Compute `4.2.2`, 16.9 MB CPU-native via `libcactus` with dynamic keyword biasing), **whisper.cpp** (`tiny.en`, `base.en`, `small.en`, `large-v3-turbo-q5_0`), and **sherpa-onnx** (**Moonshine Tiny**, **SenseVoice Multilingual**).
+- **Text-to-Speech (TTS):** **Piper** neural ONNX voices (`Lessac`, `Amy`, `Alba`) and **Kokoro** (`11` English / `53` multilingual voices via `sherpa-onnx`).
+- **Chat UI Microphone Input:** When any STT engine + model is installed, the chat composer automatically shows a local **Microphone button** (records 16 kHz WAV in-browser → `POST /api/voice/transcribe`, zero cloud calls). OpenAI-compatible `POST /v1/audio/transcriptions` and `POST /v1/audio/speech` are also available on the authenticated bridge.
+
+### USBuddy × Mimir — 100% Local Meeting Notes
+
+Pair USBuddy with **[Mimir](https://github.com/skullzarmy/Mimir)** (covert dual-channel local mic + system audio transcription powered by **Whistle AI**, zero telemetry) for a completely offline, zero-cloud alternative to Fathom:
+
+- Choose **USBuddy × Mimir (Meeting Notes)** in the installer.
+- Record calls locally with Mimir (`mimir start --tail`), select the built-in **Mimir Meeting Notes** persona in USBuddy Chat, and drop your transcript into RAM to generate structured summaries, key decisions, and action items offline.
+
+### Home Assistant Local AI & Voice Appliance *(Experimental)*
+
+> **Experimental:** Headless Home Assistant mode, Wyoming voice servers, Needle 3 fast-path routing, System-1 decisions, and the HA companion integration are marked **Experimental** (`HA_EXPERIMENTAL = true`) while undergoing live Raspberry Pi / HAOS testing.
+
+Plug your USBuddy stick into a **Raspberry Pi**, **Home Assistant Green/Yellow**, or **Linux server** and launch `./USBuddy-HA.sh` (or install the included [Home Assistant OS Add-on](integrations/homeassistant/usbuddy/config.yaml)):
+
+- **Native Ollama API (`:8765`):** Works directly with Home Assistant's built-in Ollama integration — zero HACS required for Assist.
+- **Hybrid Needle 3 Fast-Path + Chat LLM Loop:** Install **Needle 3** (`needle3.cact`, 35 MB on the same `libcactus` engine as Whistle) for ~30 ms CPU grammar-constrained smart-home tool calls with calibrated confidence gating. Off-topic prompts and Turn-2 spoken replies seamlessly loop into `llama-server` (or return instant fast confirmations on 2–4 GB Pis with zero gigabyte LLM loaded).
+- **Pure-Rust Wyoming Voice (`:10300` STT / `:10200` TTS):** Connects directly to Home Assistant's built-in **Wyoming Protocol** integration for Whistle / Whisper / Moonshine STT and Piper / Kokoro TTS.
+- **Open-Weight System-1 Decisions (`/api/systemone` & `/v1/systemone`):** Run **Laya** (`laya-q8_0`, Apache-2.0 open-weight Jev alternative) and **Liquid d1-omni 600M** (`liquid-d1-omni-600m-q8_0`, text + image + audio) natively on `llama-server` for single-pass calibrated `Choice` / `Score` / `Noul` decisions.
+- **Optional Companion HA Integration ([custom_components/usbuddy/](integrations/homeassistant/custom_components/usbuddy/)):** Adds GUI Config Flow plus native HA automation actions: **`usbuddy.decide`** (System-1 decisions with live `camera_entity` snapshots, e.g. doorbell package checks) and **`usbuddy.sync_keywords`** (auto-syncs all your HA area & entity names into Whistle's keyword biasing list).
+
+Full setup guide: [docs/HOME-ASSISTANT.md](docs/HOME-ASSISTANT.md).
 
 ## Status
 

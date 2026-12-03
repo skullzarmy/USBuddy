@@ -96,12 +96,14 @@ export interface RuntimePrefs {
     bridge_ctx_tokens: number;
     kv_cache_type: KvCacheType;
     speculative_decoding: boolean;
+    ha_enabled: boolean;
 }
 
 /// State of the OpenAI-compatible editor bridge. `token` is null until the
 /// bridge has been enabled at least once — opening the panel never mints one.
 export interface BridgeInfo {
     enabled: boolean;
+    ha_enabled: boolean;
     ctx_tokens: number;
     base_url: string;
     token: string | null;
@@ -147,6 +149,7 @@ const PREFS_FALLBACK: RuntimePrefs = {
     bridge_ctx_tokens: 16384,
     kv_cache_type: "f16",
     speculative_decoding: false,
+    ha_enabled: false,
 };
 
 export async function fetchPrefs(): Promise<RuntimePrefs> {

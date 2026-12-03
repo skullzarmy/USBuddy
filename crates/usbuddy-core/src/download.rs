@@ -69,63 +69,120 @@ pub fn download_verified_with_progress_controlled(
     mut progress: impl FnMut(DownloadProgress),
     mut control: impl FnMut() -> DownloadControl,
 ) -> Result<String> {
+    // `reqwest::blocking::Client` enforces a 30-second total request timeout
+    // by default — which kills large GGUF / voice model downloads mid-stream
+    // with `error decoding response body`. Disable the total timeout and use a
+    // generous connect timeout + HTTP Range resume retries instead.
     let client = Client::builder()
         .user_agent(concat!("usbuddy/", env!("CARGO_PKG_VERSION")))
+        .connect_timeout(std::time::Duration::from_secs(30))
+        .timeout(None)
         .build()
         .map_err(|e| UsbBuddyError::Network(e.to_string()))?;
-
-    let mut response = client
-        .get(url)
-        .send()
-        .and_then(|r| r.error_for_status())
-        .map_err(|e| UsbBuddyError::Network(e.to_string()))?;
-
-    let bytes_total = response.content_length();
 
     // Write to a temp file in the same directory so the final rename is atomic.
     let parent = dest.parent().unwrap_or(Path::new("."));
     fs::create_dir_all(parent)?;
-    let tmp = tempfile::NamedTempFile::new_in(parent)?;
-    let mut file = tmp.as_file();
+    let mut tmp = tempfile::NamedTempFile::new_in(parent)?;
 
     let mut hasher = Sha256::new();
     let mut buf = vec![0u8; 64 * 1024];
-    // Emit a 0-bytes ping so consumers can render the bar immediately
-    // instead of waiting for the first chunk on slow servers.
-    progress(DownloadProgress {
-        bytes_done: 0,
-        bytes_total,
-    });
     let mut bytes_done: u64 = 0;
-    // Throttle callback frequency to roughly every 256 KiB so we don't
-    // spam the UI thread with millions of mpsc messages for large files.
+    let mut bytes_total: Option<u64> = None;
     const PROGRESS_INTERVAL_BYTES: u64 = 256 * 1024;
+    const MAX_ATTEMPTS: usize = 5;
     let mut bytes_since_last_emit: u64 = 0;
+    let mut emitted_initial = false;
 
-    loop {
-        use std::io::Read;
+    for attempt in 1..=MAX_ATTEMPTS {
         match control() {
             DownloadControl::Continue => {}
             DownloadControl::Cancel => return Err(UsbBuddyError::Canceled),
         }
-        let n = response
-            .read(&mut buf)
-            .map_err(|e| UsbBuddyError::Network(e.to_string()))?;
-        if n == 0 {
-            break;
+
+        let mut req = client.get(url);
+        if bytes_done > 0 {
+            req = req.header(reqwest::header::RANGE, format!("bytes={bytes_done}-"));
         }
-        hasher.update(&buf[..n]);
-        file.write_all(&buf[..n])?;
-        bytes_done += n as u64;
-        bytes_since_last_emit += n as u64;
-        if bytes_since_last_emit >= PROGRESS_INTERVAL_BYTES {
+        let mut response = match req.send().and_then(|r| r.error_for_status()) {
+            Ok(r) => r,
+            Err(e) => {
+                if attempt == MAX_ATTEMPTS {
+                    return Err(UsbBuddyError::Network(e.to_string()));
+                }
+                std::thread::sleep(std::time::Duration::from_secs(attempt as u64));
+                continue;
+            }
+        };
+
+        // If we asked for a Range resume and the server sent 200 OK instead of
+        // 206 Partial Content, rewind the temp file and reset the hasher.
+        if bytes_done > 0 && response.status() != reqwest::StatusCode::PARTIAL_CONTENT {
+            use std::io::{Seek, SeekFrom};
+            tmp.as_file_mut().set_len(0)?;
+            tmp.as_file_mut().seek(SeekFrom::Start(0))?;
+            hasher = Sha256::new();
+            bytes_done = 0;
+        }
+
+        if bytes_total.is_none() {
+            bytes_total = response
+                .content_length()
+                .map(|rem| bytes_done.saturating_add(rem));
+        }
+
+        if !emitted_initial {
             progress(DownloadProgress {
                 bytes_done,
                 bytes_total,
             });
-            bytes_since_last_emit = 0;
+            emitted_initial = true;
         }
+
+        let mut stream_err: Option<String> = None;
+        loop {
+            use std::io::Read;
+            match control() {
+                DownloadControl::Continue => {}
+                DownloadControl::Cancel => return Err(UsbBuddyError::Canceled),
+            }
+            match response.read(&mut buf) {
+                Ok(0) => break,
+                Ok(n) => {
+                    hasher.update(&buf[..n]);
+                    tmp.as_file_mut().write_all(&buf[..n])?;
+                    bytes_done += n as u64;
+                    bytes_since_last_emit += n as u64;
+                    if bytes_since_last_emit >= PROGRESS_INTERVAL_BYTES {
+                        progress(DownloadProgress {
+                            bytes_done,
+                            bytes_total,
+                        });
+                        bytes_since_last_emit = 0;
+                    }
+                }
+                Err(e) => {
+                    stream_err = Some(e.to_string());
+                    break;
+                }
+            }
+        }
+
+        let incomplete = bytes_total.is_some_and(|total| bytes_done < total);
+        if stream_err.is_none() && !incomplete {
+            break;
+        }
+        if attempt == MAX_ATTEMPTS {
+            return Err(UsbBuddyError::Network(stream_err.unwrap_or_else(|| {
+                format!(
+                    "truncated download ({bytes_done} of {} bytes)",
+                    bytes_total.unwrap_or(0)
+                )
+            })));
+        }
+        std::thread::sleep(std::time::Duration::from_secs(attempt as u64));
     }
+
     // Final emit so consumers always see the 100% / final-count tick.
     progress(DownloadProgress {
         bytes_done,

@@ -13,10 +13,12 @@ base64.workspace = true
 clap.workspace = true
 futures-util.workspace = true
 image = { version = "0.25", default-features = false, features = ["png"] }
+libloading.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tao = "0.30"
+tempfile.workspace = true
 toml.workspace = true
 tokio.workspace = true
 tray-icon = "0.19"
