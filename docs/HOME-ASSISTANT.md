@@ -138,11 +138,23 @@ Use these one-click shortcuts (or open **Settings → Devices & Services → Add
   [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=wyoming)
 
 1. In the **Ollama** integration dialog, enter the URL:
-   - **`http://local-usbuddy:8765`** (when using the local add-on)
-   - *(or `http://127.0.0.1:8765` if running directly on the same host)*
+   - **`http://localhost:8765`** or **`http://<addon-hostname>:8765`** (check the exact **Hostname** field on the add-on's **Info** tab; repository-installed add-ons use `<repo_hash>-usbuddy`, while manual `/addons/local/` installs use `local-usbuddy`).
+   - *(Or `http://<lan-ip>:8765` if running USBuddy on another host on your LAN.)*
 2. Click **Submit**. Home Assistant automatically discovers every model on your USBuddy stick.
-3. For voice, add **Wyoming Protocol** twice: once for port `10300` (STT) and once for port `10200` (TTS).
+3. For voice, add **Wyoming Protocol** twice using the same hostname: once for port `10300` (STT) and once for port `10200` (TTS).
 4. Go to **Settings → Voice Assistants**, open your Assist pipeline, set **Conversation agent** to **Ollama**, pick your model, select your Wyoming STT/TTS endpoints, and check **Control Home Assistant** to enable local tool calling.
+
+### Add-on Configuration Options
+
+On the add-on's **Configuration** tab you can tune:
+
+| Option | Default | Notes |
+| --- | --- | --- |
+| `drive_path` | `""` | Leave blank to auto-detect `current.json` under `/media`, `/share`, or `/mnt`, or set an explicit path such as `/media/USBuddy`. |
+| `preload_model` | `"auto"` | `"auto"` warms up the default model on boot, a specific catalog model ID pins that model, or `"none"` loads lazily on first request. |
+| `idle_timeout_secs` | `0` | `0` keeps the LLM pinned in RAM for instant Assist latency. Set `300`–`900` on tight 4 GB machines to release RAM between bursts. |
+| `wyoming_stt_port` | `10300` | Wyoming STT TCP port (`0` disables STT). Update the Network port mapping if changed. |
+| `wyoming_tts_port` | `10200` | Wyoming TTS TCP port (`0` disables TTS). Update the Network port mapping if changed. |
 
 ---
 

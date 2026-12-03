@@ -1,14 +1,23 @@
-ARG BUILD_FROM=debian:bookworm-slim
+ARG BUILD_FROM=ubuntu:24.04
 FROM ${BUILD_FROM}
 
-# Minimal runtime libs required by llama-server (OpenMP / C++ stdlib) + jq to
-# read Home Assistant's /data/options.json. The USBuddy runtime binary and
-# llama-server itself live on the mounted USBuddy USB stick.
+ENV DEBIAN_FRONTEND=noninteractive
+
+# Runtime shared libraries required by the binaries living on the mounted
+# USBuddy stick:
+# - ubuntu:24.04 provides glibc 2.39 (matching the release build toolchain)
+# - libgomp1 / libstdc++6 for llama-server, libcactus, piper, and sherpa-onnx
+# - libssl3, libxdo3, libgtk-3-0, libayatana-appindicator3-1 for usbuddy-runtime
+# - jq to parse Home Assistant's /data/options.json
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
       jq \
+      libayatana-appindicator3-1 \
       libgomp1 \
+      libgtk-3-0 \
+      libssl3 \
       libstdc++6 \
+      libxdo3 \
     && rm -rf /var/lib/apt/lists/*
 
 COPY run.sh /run.sh
