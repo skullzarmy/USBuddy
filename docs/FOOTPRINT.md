@@ -56,9 +56,7 @@ during a USBuddy session. They are not under USBuddy's control.
   (the default), `mdimporter` indexes the drive's contents while
   mounted and stores metadata about which drives have been seen on
   the host.
-- **Browser history**. The default browser is invoked via `open
-  <url>` and records the URL in its history database unless the user
-  has configured exclusions or private browsing.
+- **Browser history**. The default browser is invoked via `open <url>` and records the URL in its history database unless the user has configured exclusions or private browsing.
 - **launchservicesd cache**. Records the path and signature of every
   executed binary.
 

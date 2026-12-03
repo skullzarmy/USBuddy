@@ -1,0 +1,56 @@
+name: pages
+
+on:
+  # Run on demand from the Actions tab or `gh workflow run pages.yml`.
+  workflow_dispatch:
+  # Keep the version badge and downloads current when a release is published.
+  release:
+    types: [published]
+  # Only rebuild on main when docs, catalog sources, or site files change so
+  # normal Rust commits never burn Actions minutes.
+  push:
+    branches: [main]
+    paths:
+      - 'site/**'
+      - 'docs/**'
+      - 'fixtures/catalog/official.catalog.json'
+      - 'crates/usbuddy-core/src/voice.rs'
+      - 'assets/icon.png'
+      - '.github/workflows/pages.yml'
+
+permissions:
+  contents: read
+  pages: write
+  id-token: write
+
+concurrency:
+  group: pages
+  cancel-in-progress: false
+
+jobs:
+  build:
+    runs-on: ubuntu-latest
+    steps:
+      - uses: actions/checkout@v4
+      - uses: actions/setup-node@v4
+        with:
+          node-version: 22
+          cache: npm
+          cache-dependency-path: site/package-lock.json
+      - uses: actions/configure-pages@v5
+      - run: npm --prefix site ci
+      - run: npm --prefix site run build
+      - uses: actions/upload-pages-artifact@v3
+        with:
+          path: site/src/.vitepress/dist
+
+  deploy:
+    environment:
+      name: github-pages
+      url: ${{ steps.deployment.outputs.page_url }}
+    needs: build
+    runs-on: ubuntu-latest
+    steps:
+      - name: Deploy to GitHub Pages
+        id: deployment
+        uses: actions/deploy-pages@v4
