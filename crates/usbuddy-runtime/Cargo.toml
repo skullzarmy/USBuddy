@@ -17,6 +17,7 @@ reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
 tao = "0.30"
+tempfile.workspace = true
 toml.workspace = true
 tokio.workspace = true
 tray-icon = "0.19"

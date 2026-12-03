@@ -5,11 +5,15 @@ OPTIONS_FILE="/data/options.json"
 DRIVE_PATH=""
 PRELOAD_MODEL="auto"
 IDLE_TIMEOUT="0"
+WYOMING_STT_PORT="10300"
+WYOMING_TTS_PORT="10200"
 
 if [ -f "$OPTIONS_FILE" ]; then
   DRIVE_PATH="$(jq -r '.drive_path // empty' "$OPTIONS_FILE")"
   PRELOAD_MODEL="$(jq -r '.preload_model // "auto"' "$OPTIONS_FILE")"
   IDLE_TIMEOUT="$(jq -r '.idle_timeout_secs // 0' "$OPTIONS_FILE")"
+  WYOMING_STT_PORT="$(jq -r '.wyoming_stt_port // 10300' "$OPTIONS_FILE")"
+  WYOMING_TTS_PORT="$(jq -r '.wyoming_tts_port // 10200' "$OPTIONS_FILE")"
 fi
 
 # Auto-discover the mounted USBuddy stick under /media, /share, or /mnt when
@@ -71,6 +75,8 @@ ARGS=(
   --headless
   --homeassistant
   --idle-timeout-secs "$IDLE_TIMEOUT"
+  --wyoming-stt-port "$WYOMING_STT_PORT"
+  --wyoming-tts-port "$WYOMING_TTS_PORT"
 )
 if [ -n "$PRELOAD_MODEL" ] && [ "$PRELOAD_MODEL" != "none" ]; then
   ARGS+=(--preload "$PRELOAD_MODEL")

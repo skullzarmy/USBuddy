@@ -126,18 +126,51 @@ endlocal
 
 const DRIVE_README: &str = "USBuddy portable runtime root.\n\
 \n\
-To start USBuddy, double-click the launcher for your platform at this drive's root:\n\
+To start USBuddy (Chat on the Go), double-click the launcher for your platform:\n\
   • macOS:   USBuddy.command\n\
   • Linux:   USBuddy.sh\n\
   • Windows: USBuddy.bat\n\
 \n\
-The launcher runs the USBuddy runtime that lives on this drive and opens the chat UI\n\
-in your default browser. Keep the drive inserted while USBuddy is running.\n\
+To start USBuddy headless for Home Assistant (Ollama + Wyoming STT/TTS):\n\
+  • Linux / Raspberry Pi: ./USBuddy-HA.sh\n\
+\n\
+The launcher runs the USBuddy runtime that lives on this drive. Keep the drive\n\
+inserted while USBuddy is running.\n\
 \n\
 If the launcher reports the runtime is not installed for your platform, run the\n\
 USBuddy installer on this host once (it will copy the runtime onto the drive), or\n\
 fetch all platforms ahead of time with `usbuddy-installer-cli install-runtime\n\
 <drive> --from-release --target all`.\n";
+
+/// Headless Home Assistant launcher (`USBuddy-HA.sh`) for Raspberry Pi / Linux servers.
+const HA_POSIX_LAUNCHER: &str = r#"#!/usr/bin/env bash
+# USBuddy headless Home Assistant appliance launcher (Ollama + Wyoming STT/TTS).
+set -e
+DIR="$(cd "$(dirname "$0")" && pwd)"
+if [ ! -f "$DIR/current.json" ]; then
+  echo "USBuddy: $DIR/current.json not found. Is this a USBuddy drive?" >&2
+  exit 1
+fi
+ACTIVE="$(sed -n 's/.*"active"[[:space:]]*:[[:space:]]*"\([^"]*\)".*/\1/p' "$DIR/current.json" | head -1)"
+OS="$(uname -s)"
+ARCH="$(uname -m)"
+case "$OS" in
+  Darwin) OSDIR=macos ;;
+  Linux)  OSDIR=linux ;;
+  *) echo "USBuddy: unsupported OS '$OS'" >&2; exit 1 ;;
+esac
+case "$ARCH" in
+  x86_64|amd64) ARCHDIR=x64 ;;
+  arm64|aarch64) ARCHDIR=arm64 ;;
+  *) echo "USBuddy: unsupported arch '$ARCH'" >&2; exit 1 ;;
+esac
+BIN="$DIR/versions/$ACTIVE/bin/${OSDIR}-${ARCHDIR}/usbuddy-runtime"
+if [ ! -x "$BIN" ]; then
+  echo "USBuddy: runtime not installed for ${OSDIR}-${ARCHDIR} (expected $BIN)." >&2
+  exit 1
+fi
+exec "$BIN" serve --drive "$DIR" --headless --homeassistant --bind "${USBUDDY_BIND:-0.0.0.0:8765}" "$@"
+"#;
 
 #[derive(Debug, Clone, Serialize, Deserialize, PartialEq, Eq)]
 pub struct CurrentVersionPointer {
@@ -205,6 +238,11 @@ impl DriveLayout {
         self.root.join("models")
     }
 
+    /// Shared local voice models (Whistle, whisper.cpp, Piper, Kokoro, Moonshine, SenseVoice).
+    pub fn voice_models_dir(&self) -> PathBuf {
+        self.models_dir().join("voice")
+    }
+
     pub fn local_catalog_path(&self) -> PathBuf {
         self.models_dir().join("catalog.local.json")
     }
@@ -235,6 +273,16 @@ impl DriveLayout {
 
     pub fn runtime_prefs_path(&self) -> PathBuf {
         self.usbuddy_dir().join("runtime-prefs.toml")
+    }
+
+    /// Setup profile chosen in the installer (`chat-on-the-go`, `home-assistant`, `all-in-one`).
+    pub fn drive_profile_path(&self) -> PathBuf {
+        self.usbuddy_dir().join("drive-profile.toml")
+    }
+
+    /// Active STT/TTS voice engine selection and Wyoming port config.
+    pub fn voice_prefs_path(&self) -> PathBuf {
+        self.usbuddy_dir().join("voice-prefs.toml")
     }
 
     /// Bearer token for the editor bridge. Plain text on purpose, matching
@@ -309,14 +357,16 @@ impl DriveLayout {
         fs::create_dir_all(&self.root)?;
         let mac = self.root.join("USBuddy.command");
         let sh = self.root.join("USBuddy.sh");
+        let ha_sh = self.root.join("USBuddy-HA.sh");
         let bat = self.root.join("USBuddy.bat");
         fs::write(&mac, POSIX_LAUNCHER)?;
         fs::write(&sh, POSIX_LAUNCHER)?;
+        fs::write(&ha_sh, HA_POSIX_LAUNCHER)?;
         fs::write(&bat, WINDOWS_LAUNCHER)?;
         #[cfg(unix)]
         {
             use std::os::unix::fs::PermissionsExt;
-            for path in [&mac, &sh] {
+            for path in [&mac, &sh, &ha_sh] {
                 if let Ok(meta) = fs::metadata(path) {
                     let mut perms = meta.permissions();
                     perms.set_mode(0o755);

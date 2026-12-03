@@ -43,6 +43,7 @@ use usbuddy_core::{
     },
     session_docs::{SessionDocStore, SessionDocSummary},
     vault::{VaultKey, init_vault, read_secret_file, unlock_vault, write_secret_file},
+    voice::{DriveProfileConfig, VoicePrefs},
     zim::{KnowledgeHit, KnowledgePack, discover_packs, format_knowledge_block, search_packs},
 };
 
@@ -75,6 +76,7 @@ mod chats;
 mod mcp;
 mod ollama;
 mod tray;
+mod voice_runtime;
 
 const BRIDGE_TOKEN_AAD: &[u8] = b"usbuddy:secret:bridge-token";
 /// Max JSON body size for `/api/session/files` (8 MiB raw file ≈ 10.7 MiB base64 + JSON envelope).
@@ -162,6 +164,14 @@ enum RuntimeCommand {
         /// runtime stops llama-server so weights leave mlocked RAM. 0 disables.
         #[arg(long, default_value_t = DEFAULT_IDLE_TIMEOUT_SECS)]
         idle_timeout_secs: u64,
+        /// Optional TCP port for the Home Assistant Wyoming STT server
+        /// (defaults to voice-prefs.toml / 10300 when Home Assistant mode is active).
+        #[arg(long)]
+        wyoming_stt_port: Option<u16>,
+        /// Optional TCP port for the Home Assistant Wyoming TTS server
+        /// (defaults to voice-prefs.toml / 10200 when Home Assistant mode is active).
+        #[arg(long)]
+        wyoming_tts_port: Option<u16>,
     },
     /// Print drive and catalog state to stdout without starting the server.
     Inspect {
@@ -227,6 +237,8 @@ struct RuntimeState {
     /// Ollama-compatible Home Assistant routes for this session without
     /// mutating `runtime-prefs.toml` on disk.
     ha_override: bool,
+    wyoming_stt_running: Arc<std::sync::atomic::AtomicBool>,
+    wyoming_tts_running: Arc<std::sync::atomic::AtomicBool>,
 }
 
 /// Everything needed to (re)start llama-server for a given model.
@@ -277,6 +289,8 @@ fn main() -> anyhow::Result<()> {
             homeassistant,
             preload,
             idle_timeout_secs,
+            wyoming_stt_port,
+            wyoming_tts_port,
         } => run_serve(ServeOptions {
             drive,
             bind,
@@ -286,6 +300,8 @@ fn main() -> anyhow::Result<()> {
             homeassistant,
             preload,
             idle_timeout_secs,
+            wyoming_stt_port,
+            wyoming_tts_port,
         }),
         RuntimeCommand::Mcp { drive, model } => mcp::run_mcp(drive, model),
     }
@@ -300,6 +316,8 @@ struct ServeOptions {
     homeassistant: bool,
     preload: Option<String>,
     idle_timeout_secs: u64,
+    wyoming_stt_port: Option<u16>,
+    wyoming_tts_port: Option<u16>,
 }
 
 /// Auto-detects headless Linux servers (Raspberry Pi, SSH, containers) where
@@ -320,15 +338,22 @@ fn is_headless_environment(explicit_headless: bool) -> bool {
     }
 }
 
-fn print_homeassistant_banner(state: &RuntimeState, bind: IpAddr, port: u16) {
+fn print_homeassistant_banner(
+    state: &RuntimeState,
+    bind: IpAddr,
+    port: u16,
+    stt_port: u16,
+    tts_port: u16,
+) {
     let models = bridge_model_ids(state);
+    let voice = voice_runtime::build_voice_status(&state.layout, false, false);
     let display_host = if bind.is_unspecified() {
         "<this-machine-ip>".to_string()
     } else {
         bind.to_string()
     };
     eprintln!("----------------------------------------------------------------");
-    eprintln!("USBuddy Home Assistant mode active (Ollama + OpenAI compatible)");
+    eprintln!("USBuddy Home Assistant mode active (Ollama + Wyoming Voice)");
     eprintln!("  Listen:   http://{bind}:{port}");
     eprintln!(
         "  Models:   {}",
@@ -338,20 +363,39 @@ fn print_homeassistant_banner(state: &RuntimeState, bind: IpAddr, port: u16) {
             models.join(", ")
         }
     );
-    eprintln!("  HA Setup: Settings -> Devices & Services -> Add Integration -> Ollama");
+    eprintln!("  HA LLM:   Settings -> Devices & Services -> Add Integration -> Ollama");
     eprintln!("            URL: http://{display_host}:{port}");
+    if let Some(stt) = voice.active_stt_model.as_deref() {
+        eprintln!(
+            "  HA STT:   Add Integration -> Wyoming Protocol -> {display_host}:{stt_port} ({stt})"
+        );
+    }
+    if let Some(tts) = voice.active_tts_model.as_deref() {
+        eprintln!(
+            "  HA TTS:   Add Integration -> Wyoming Protocol -> {display_host}:{tts_port} ({tts})"
+        );
+    }
     eprintln!("----------------------------------------------------------------");
 }
 
 fn run_serve(opts: ServeOptions) -> anyhow::Result<()> {
     let mut state = load_state(opts.drive, opts.idle_timeout_secs, opts.port)?;
-    state.ha_override = opts.homeassistant;
+    let profile_cfg = DriveProfileConfig::load(&state.layout);
+    let voice_prefs = VoicePrefs::load(&state.layout);
+    let effective_ha = opts.homeassistant || profile_cfg.enable_homeassistant;
+    state.ha_override = effective_ha;
     let state = Arc::new(state);
     let url = format!("http://{}:{}", opts.bind, opts.port);
-    let headless = is_headless_environment(opts.headless);
+    let headless = is_headless_environment(opts.headless || profile_cfg.headless_default);
+    let stt_port = opts
+        .wyoming_stt_port
+        .unwrap_or(voice_prefs.wyoming_stt_port);
+    let tts_port = opts
+        .wyoming_tts_port
+        .unwrap_or(voice_prefs.wyoming_tts_port);
 
-    if opts.homeassistant {
-        print_homeassistant_banner(&state, opts.bind, opts.port);
+    if effective_ha {
+        print_homeassistant_banner(&state, opts.bind, opts.port, stt_port, tts_port);
     }
 
     if headless {
@@ -365,6 +409,8 @@ fn run_serve(opts: ServeOptions) -> anyhow::Result<()> {
             opts.port,
             opts.idle_timeout_secs,
             opts.preload,
+            stt_port,
+            tts_port,
         ));
     }
 
@@ -394,6 +440,8 @@ fn run_serve(opts: ServeOptions) -> anyhow::Result<()> {
                 port,
                 idle_timeout_secs,
                 preload,
+                stt_port,
+                tts_port,
             )) {
                 Ok(()) => 0,
                 Err(e) => {
@@ -424,6 +472,8 @@ async fn serve_http(
     port: u16,
     idle_timeout_secs: u64,
     preload: Option<String>,
+    wyoming_stt_port: u16,
+    wyoming_tts_port: u16,
 ) -> anyhow::Result<()> {
     // Kill llama-server on Ctrl-C and trigger graceful shutdown.
     let cleanup_state = state.clone();
@@ -510,17 +560,72 @@ async fn serve_http(
         .route("/api/knowledge/search", post(api_search_knowledge))
         .route("/api/bridge", get(api_get_bridge).put(api_put_bridge))
         .route("/api/bridge/rotate", post(api_rotate_bridge_token))
+        // Local voice endpoints (Whistle, whisper.cpp, Piper, Kokoro/sherpa-onnx).
+        .route(
+            "/api/voice/status",
+            get(api_voice_status).put(api_voice_update),
+        )
+        .route(
+            "/api/voice/transcribe",
+            post(api_voice_transcribe).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
+        )
+        .route("/api/voice/speak", post(api_voice_speak))
         // OpenAI- & Anthropic-compatible editor bridge. Token-gated and
         // disabled by default — see docs/EDITOR-INTEGRATION.md.
         .route("/v1/models", get(v1_models))
         .route("/v1/chat/completions", post(v1_chat_completions))
         .route("/v1/completions", post(v1_completions))
         .route("/v1/messages", post(v1_messages))
+        .route(
+            "/v1/audio/transcriptions",
+            post(v1_audio_transcriptions).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
+        )
+        .route("/v1/audio/speech", post(v1_audio_speech))
         .layer(middleware::from_fn_with_state(state.clone(), origin_guard))
         .with_state(state.clone());
 
     let addr = SocketAddr::new(bind, port);
     let listener = TcpListener::bind(addr).await?;
+
+    // Start pure-Rust Home Assistant Wyoming TCP servers when Home Assistant
+    // mode is active and matching STT / TTS engines+models are installed.
+    let ha_active = state.ha_override
+        || chats::RuntimePrefs::load(&state.layout.runtime_prefs_path()).ha_enabled;
+    if ha_active {
+        let voice_status = voice_runtime::build_voice_status(&state.layout, false, false);
+        if voice_status.stt_ready && wyoming_stt_port > 0 {
+            match voice_runtime::spawn_wyoming_stt(
+                state.layout.clone(),
+                bind,
+                wyoming_stt_port,
+                state.shutdown.clone(),
+            )
+            .await
+            {
+                Ok(bound) => {
+                    state.wyoming_stt_running.store(true, Ordering::Relaxed);
+                    eprintln!("USBuddy: Wyoming STT listening on tcp://{bound}");
+                }
+                Err(e) => eprintln!("USBuddy: Wyoming STT failed to bind :{wyoming_stt_port}: {e}"),
+            }
+        }
+        if voice_status.tts_ready && wyoming_tts_port > 0 {
+            match voice_runtime::spawn_wyoming_tts(
+                state.layout.clone(),
+                bind,
+                wyoming_tts_port,
+                state.shutdown.clone(),
+            )
+            .await
+            {
+                Ok(bound) => {
+                    state.wyoming_tts_running.store(true, Ordering::Relaxed);
+                    eprintln!("USBuddy: Wyoming TTS listening on tcp://{bound}");
+                }
+                Err(e) => eprintln!("USBuddy: Wyoming TTS failed to bind :{wyoming_tts_port}: {e}"),
+            }
+        }
+    }
 
     // Optional `--preload <model|auto>` warms up llama-server in the background
     // so the first Home Assistant Assist voice command responds immediately.
@@ -590,6 +695,8 @@ fn load_state_with_llama_port(
         session_docs: Arc::new(Mutex::new(SessionDocStore::new())),
         verified_hashes: Arc::new(Mutex::new(HashMap::new())),
         ha_override: false,
+        wyoming_stt_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
+        wyoming_tts_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     })
 }
 
@@ -2855,6 +2962,136 @@ struct OpenAiModel {
 struct OpenAiModelList {
     object: &'static str,
     data: Vec<OpenAiModel>,
+}
+
+// ---------------------------------------------------------------------------
+// Voice HTTP endpoints (Chat UI mic input + OpenAI-compatible audio bridge)
+// ---------------------------------------------------------------------------
+
+async fn api_voice_status(
+    State(state): State<Arc<RuntimeState>>,
+) -> Json<voice_runtime::VoiceStatusResponse> {
+    let stt_up = state.wyoming_stt_running.load(Ordering::Relaxed);
+    let tts_up = state.wyoming_tts_running.load(Ordering::Relaxed);
+    Json(voice_runtime::build_voice_status(
+        &state.layout,
+        stt_up,
+        tts_up,
+    ))
+}
+
+async fn api_voice_update(
+    State(state): State<Arc<RuntimeState>>,
+    Json(req): Json<voice_runtime::UpdateVoicePrefsRequest>,
+) -> Result<Json<voice_runtime::VoiceStatusResponse>, AppError> {
+    let mut prefs = VoicePrefs::load(&state.layout);
+    if let Some(stt) = req.active_stt_model {
+        prefs.active_stt_model = if stt.trim().is_empty() {
+            None
+        } else {
+            Some(stt.trim().to_string())
+        };
+    }
+    if let Some(tts) = req.active_tts_model {
+        prefs.active_tts_model = if tts.trim().is_empty() {
+            None
+        } else {
+            Some(tts.trim().to_string())
+        };
+    }
+    if let Some(sid) = req.tts_speaker_id {
+        prefs.tts_speaker_id = sid;
+    }
+    if let Some(kw) = req.whistle_keywords {
+        prefs.whistle_keywords = kw;
+    }
+    prefs
+        .save(&state.layout)
+        .map_err(|e| AppError::internal(format!("save voice prefs: {e}")))?;
+    let stt_up = state.wyoming_stt_running.load(Ordering::Relaxed);
+    let tts_up = state.wyoming_tts_running.load(Ordering::Relaxed);
+    Ok(Json(voice_runtime::build_voice_status(
+        &state.layout,
+        stt_up,
+        tts_up,
+    )))
+}
+
+async fn api_voice_transcribe(
+    State(state): State<Arc<RuntimeState>>,
+    body: axum::body::Bytes,
+) -> Result<Json<voice_runtime::TranscribeResponse>, AppError> {
+    if body.is_empty() {
+        return Err(AppError::bad_request("empty audio payload"));
+    }
+    let layout = state.layout.clone();
+    let wav = body.to_vec();
+    let res = tokio::task::spawn_blocking(move || {
+        voice_runtime::transcribe_wav(&layout, None, &wav, &[])
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("stt worker failed: {e}")))?
+    .map_err(AppError::bad_request)?;
+    Ok(Json(res))
+}
+
+async fn api_voice_speak(
+    State(state): State<Arc<RuntimeState>>,
+    Json(req): Json<voice_runtime::SpeakRequest>,
+) -> Result<Response, AppError> {
+    let layout = state.layout.clone();
+    let wav = tokio::task::spawn_blocking(move || {
+        voice_runtime::synthesize_wav(&layout, req.model.as_deref(), &req.text, req.speaker_id)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("tts worker failed: {e}")))?
+    .map_err(AppError::bad_request)?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "audio/wav")
+        .body(Body::from(wav))
+        .map_err(|e| AppError::internal(format!("build wav response: {e}")))
+}
+
+async fn v1_audio_transcriptions(
+    State(state): State<Arc<RuntimeState>>,
+    headers: HeaderMap,
+    body: axum::body::Bytes,
+) -> Result<Json<voice_runtime::TranscribeResponse>, AppError> {
+    bridge_guard(&state, &headers)?;
+    if body.is_empty() {
+        return Err(AppError::bad_request("empty audio payload").into_openai());
+    }
+    let layout = state.layout.clone();
+    let wav = body.to_vec();
+    let res = tokio::task::spawn_blocking(move || {
+        voice_runtime::transcribe_wav(&layout, None, &wav, &[])
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("stt worker failed: {e}")).into_openai())?
+    .map_err(|e| AppError::bad_request(e).into_openai())?;
+    Ok(Json(res))
+}
+
+async fn v1_audio_speech(
+    State(state): State<Arc<RuntimeState>>,
+    headers: HeaderMap,
+    Json(req): Json<voice_runtime::OpenAiSpeechRequest>,
+) -> Result<Response, AppError> {
+    bridge_guard(&state, &headers)?;
+    let layout = state.layout.clone();
+    let model = req.voice.or(req.model);
+    let wav = tokio::task::spawn_blocking(move || {
+        voice_runtime::synthesize_wav(&layout, model.as_deref(), &req.input, None)
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("tts worker failed: {e}")).into_openai())?
+    .map_err(|e| AppError::bad_request(e).into_openai())?;
+    Response::builder()
+        .status(StatusCode::OK)
+        .header(header::CONTENT_TYPE, "audio/wav")
+        .body(Body::from(wav))
+        .map_err(|e| AppError::internal(format!("build wav response: {e}")).into_openai())
 }
 
 #[cfg(test)]

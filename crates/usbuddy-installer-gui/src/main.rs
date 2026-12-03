@@ -39,6 +39,11 @@ use usbuddy_core::{
     license::{LicensePrefs, LicenseScope},
     platform::detect_platform,
     ram::{FitBand, MemorySnapshot, RamEstimateInput, assess_fit, detect_memory},
+    voice::{
+        DriveProfile, DriveProfileConfig, VoiceRole, curated_voice_models,
+        download_voice_model_with_progress, install_voice_engine_with_progress,
+        installed_voice_models, remove_voice_model, voice_engine_statuses,
+    },
 };
 
 const DEFAULT_CATALOG_URL: &str =
@@ -377,18 +382,20 @@ struct Readiness {
 /// locked until their prerequisites are met.
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum Page {
-    Home,   // step 3: launch + readiness summary
-    Setup,  // step 1: drive picker + engine provisioning
+    Home,   // step 4: launch + readiness summary
+    Setup,  // step 1: drive picker + installation mode + engine provisioning
     Models, // step 2: catalog + downloads
+    Voice,  // step 3: local STT & TTS voice engines + models
     Settings,
 }
 
 impl Page {
     fn label(self) -> &'static str {
         match self {
-            Self::Home => "3 · Launch",
+            Self::Home => "4 · Launch",
             Self::Setup => "1 · Setup",
             Self::Models => "2 · Models",
+            Self::Voice => "3 · Voice",
             Self::Settings => "Settings",
         }
     }
@@ -397,6 +404,7 @@ impl Page {
             Self::Home => "🚀",
             Self::Setup => "🔧",
             Self::Models => "📦",
+            Self::Voice => "🎙",
             Self::Settings => "⚙",
         }
     }
@@ -433,6 +441,10 @@ struct App {
 
     // Decoded once at startup, used to render the mascot in the header.
     mascot: Option<egui::TextureHandle>,
+    // Setup mode (`ChatOnTheGo`, `HomeAssistant`, `MimirMeetings`, `AllInOne`).
+    drive_profile: DriveProfile,
+    // Target platform for voice engine installation (Host / Raspberry Pi linux-arm64 / etc.).
+    voice_target: EngineTarget,
 }
 
 impl App {
@@ -477,8 +489,13 @@ impl App {
             next_queue_id: 1,
             engine_progress: Arc::new(Mutex::new(None)),
             mascot: None,
+            drive_profile: DriveProfile::ChatOnTheGo,
+            voice_target: EngineTarget::current_host().unwrap_or(EngineTarget::LINUX_ARM64),
         };
         me.refresh_layout();
+        if let Some(layout) = me.layout() {
+            me.drive_profile = DriveProfileConfig::load(layout).profile;
+        }
         me.refresh_engine_status();
         me.try_load_drive_catalog_silent();
         // Start on the first incomplete wizard step.
@@ -1184,8 +1201,13 @@ impl App {
 
                 // Nav buttons in wizard order. Later steps unlock as their
                 // prerequisites complete.
+                let voice_done = self
+                    .layout()
+                    .map(|l| !installed_voice_models(l).is_empty())
+                    .unwrap_or(false);
                 self.nav_button(ui, Page::Setup, Some(setup_done), true);
                 self.nav_button(ui, Page::Models, Some(models_done), r.drive_ok);
+                self.nav_button(ui, Page::Voice, Some(voice_done), r.drive_ok);
                 self.nav_button(ui, Page::Home, Some(home_ready), setup_done);
                 self.nav_button(ui, Page::Settings, None, true);
 
@@ -1348,6 +1370,10 @@ impl App {
                         "Models",
                         "Browse the catalog and download what you want.".into(),
                     ),
+                    Page::Voice => (
+                        "Voice (STT & TTS)",
+                        "Install Whistle, whisper.cpp, Piper, and Kokoro (sherpa-onnx) for Chat mic input, Home Assistant Assist, and Mimir meetings.".into(),
+                    ),
                     Page::Settings => {
                         ("Settings", "Catalog source and license preferences.".into())
                     }
@@ -1371,6 +1397,7 @@ impl App {
                         Page::Home => self.render_page_home(ui),
                         Page::Setup => self.render_page_setup(ui),
                         Page::Models => self.render_page_models(ui),
+                        Page::Voice => self.render_page_voice(ui),
                         Page::Settings => self.render_page_settings(ui),
                     });
             });
@@ -1384,8 +1411,388 @@ impl App {
         self.render_update_banner(ui);
         self.render_drive_card(ui);
         ui.add_space(14.0);
+        self.render_profile_card(ui);
+        ui.add_space(14.0);
         self.render_engine_progress_card(ui);
         self.render_engine_card(ui);
+    }
+
+    fn render_profile_card(&mut self, ui: &mut egui::Ui) {
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(0x16, 0x1b, 0x22))
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                egui::Color32::from_rgb(0x2a, 0x31, 0x3c),
+            ))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new("Installation Mode")
+                        .size(16.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
+                );
+                ui.label(
+                    egui::RichText::new(
+                        "Pick what this stick is built for. Saves to .usbuddy/drive-profile.toml.",
+                    )
+                    .size(12.0)
+                    .color(egui::Color32::from_rgb(0x8b, 0x94, 0x9e)),
+                );
+                ui.add_space(10.0);
+
+                ui.horizontal_wrapped(|ui| {
+                    for prof in DriveProfile::ALL {
+                        let selected = self.drive_profile == prof;
+                        let fill = if selected {
+                            egui::Color32::from_rgb(0x1c, 0x31, 0x47)
+                        } else {
+                            egui::Color32::from_rgb(0x0d, 0x11, 0x17)
+                        };
+                        let stroke = if selected {
+                            egui::Color32::from_rgb(0x2d, 0xa3, 0xf6)
+                        } else {
+                            egui::Color32::from_rgb(0x2a, 0x31, 0x3c)
+                        };
+                        let btn = egui::Button::new(
+                            egui::RichText::new(prof.label())
+                                .strong()
+                                .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
+                        )
+                        .fill(fill)
+                        .stroke(egui::Stroke::new(1.0_f32, stroke));
+                        if ui.add(btn).on_hover_text(prof.summary()).clicked() {
+                            self.drive_profile = prof;
+                            if prof == DriveProfile::HomeAssistant {
+                                self.voice_target = EngineTarget::LINUX_ARM64;
+                            }
+                            if let Some(layout) = self.layout().cloned() {
+                                match DriveProfileConfig::for_profile(prof).save(&layout) {
+                                    Ok(()) => self.log(format!(
+                                        "✓ Installation mode set to {} ({})",
+                                        prof.label(),
+                                        prof.summary()
+                                    )),
+                                    Err(e) => {
+                                        self.log(format!("✗ Could not save drive profile: {e}"))
+                                    }
+                                }
+                            }
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                ui.label(
+                    egui::RichText::new(self.drive_profile.summary())
+                        .size(12.0)
+                        .color(egui::Color32::from_rgb(0xa5, 0xd6, 0xff)),
+                );
+                if self.drive_profile.is_experimental() {
+                    ui.add_space(6.0);
+                    ui.colored_label(
+                        egui::Color32::from_rgb(0xff, 0xd2, 0x3f),
+                        "⚠ Experimental: Home Assistant headless + Wyoming voice support is newly added and undergoing live Pi/HAOS testing.",
+                    );
+                }
+            });
+    }
+
+    fn render_page_voice(&mut self, ui: &mut egui::Ui) {
+        let Some(layout) = self.layout().cloned() else {
+            ui.label("Select and initialize a USB drive on Setup first.");
+            return;
+        };
+        let version = layout
+            .read_current()
+            .map(|c| c.active)
+            .unwrap_or_else(|_| compiled_version().to_string());
+
+        // Target selector + Recommended Stack one-click button
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(0x16, 0x1b, 0x22))
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                egui::Color32::from_rgb(0x2a, 0x31, 0x3c),
+            ))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(
+                        egui::RichText::new("Target platform:")
+                            .strong()
+                            .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
+                    );
+                    for t in EngineTarget::ALL {
+                        let label = if t == EngineTarget::LINUX_ARM64 {
+                            "linux-arm64 (Raspberry Pi)".to_string()
+                        } else {
+                            t.dir_name()
+                        };
+                        if ui.selectable_label(self.voice_target == t, label).clicked() {
+                            self.voice_target = t;
+                        }
+                    }
+                });
+                ui.add_space(8.0);
+                let rec_label = format!(
+                    "Install recommended voice stack for {} ({})",
+                    self.drive_profile.label(),
+                    self.voice_target.dir_name()
+                );
+                if ui
+                    .add_enabled(!self.job_running, egui::Button::new(rec_label))
+                    .clicked()
+                {
+                    let prof = self.drive_profile;
+                    let target = self.voice_target;
+                    let ver = version.clone();
+                    let lay = layout.clone();
+                    self.spawn_blocking("Installing recommended voice stack", move |tx| {
+                        for &eng in prof.recommended_voice_engines() {
+                            if !eng.supports_target(target) {
+                                let _ = tx.send(Job::Log(format!(
+                                    "Skipping {} on {} (not published for target)",
+                                    eng.id(),
+                                    target.dir_name()
+                                )));
+                                continue;
+                            }
+                            let _ = tx.send(Job::Log(format!(
+                                "Installing {} for {} …",
+                                eng.display_name(),
+                                target.dir_name()
+                            )));
+                            match install_voice_engine_with_progress(
+                                &lay,
+                                &ver,
+                                eng,
+                                target,
+                                |_| {},
+                            ) {
+                                Ok(p) => {
+                                    let _ = tx.send(Job::Log(format!(
+                                        "✓ Installed {} -> {}",
+                                        eng.id(),
+                                        p.display()
+                                    )));
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Job::Log(format!(
+                                        "✗ Failed installing {}: {e}",
+                                        eng.id()
+                                    )));
+                                }
+                            }
+                        }
+                        for &mid in prof.recommended_voice_models() {
+                            let _ = tx.send(Job::Log(format!("Downloading voice model '{mid}' …")));
+                            match download_voice_model_with_progress(&lay, mid, |_| {}) {
+                                Ok(p) => {
+                                    let _ = tx.send(Job::Log(format!(
+                                        "✓ Verified & installed '{mid}' -> {}",
+                                        p.display()
+                                    )));
+                                }
+                                Err(e) => {
+                                    let _ = tx.send(Job::Log(format!(
+                                        "✗ Failed downloading '{mid}': {e}"
+                                    )));
+                                }
+                            }
+                        }
+                    });
+                }
+            });
+
+        ui.add_space(14.0);
+
+        // Voice Engines card
+        let statuses = voice_engine_statuses(&layout, &version, self.voice_target);
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(0x16, 0x1b, 0x22))
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                egui::Color32::from_rgb(0x2a, 0x31, 0x3c),
+            ))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new("Voice Engines")
+                        .size(16.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
+                );
+                ui.add_space(8.0);
+                for st in statuses {
+                    ui.horizontal(|ui| {
+                        let badge = if st.installed {
+                            egui::RichText::new("● Installed")
+                                .color(egui::Color32::from_rgb(0x3f, 0xb9, 0x50))
+                        } else if !st.supported {
+                            egui::RichText::new("○ N/A for target")
+                                .color(egui::Color32::from_rgb(0x6b, 0x77, 0x85))
+                        } else {
+                            egui::RichText::new("○ Not installed")
+                                .color(egui::Color32::from_rgb(0x8b, 0x94, 0x9e))
+                        };
+                        ui.label(
+                            egui::RichText::new(st.display_name)
+                                .strong()
+                                .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
+                        );
+                        ui.label(badge);
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if st.supported
+                                && ui
+                                    .add_enabled(
+                                        !self.job_running,
+                                        egui::Button::new(if st.installed {
+                                            "Reinstall"
+                                        } else {
+                                            "Install"
+                                        }),
+                                    )
+                                    .clicked()
+                            {
+                                let eng = st.engine;
+                                let target = self.voice_target;
+                                let ver = version.clone();
+                                let lay = layout.clone();
+                                self.spawn_blocking(
+                                    "Installing recommended voice stack",
+                                    move |tx| {
+                                        let _ = tx.send(Job::Log(format!(
+                                            "Installing {} for {} …",
+                                            eng.display_name(),
+                                            target.dir_name()
+                                        )));
+                                        match install_voice_engine_with_progress(
+                                            &lay,
+                                            &ver,
+                                            eng,
+                                            target,
+                                            |_| {},
+                                        ) {
+                                            Ok(p) => {
+                                                let _ = tx.send(Job::Log(format!(
+                                                    "✓ Installed {} -> {}",
+                                                    eng.id(),
+                                                    p.display()
+                                                )));
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(Job::Log(format!(
+                                                    "✗ Failed installing {}: {e}",
+                                                    eng.id()
+                                                )));
+                                            }
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    });
+                    ui.add_space(4.0);
+                }
+            });
+
+        ui.add_space(14.0);
+
+        // Voice Models card (STT + TTS)
+        let installed = installed_voice_models(&layout);
+        egui::Frame::new()
+            .fill(egui::Color32::from_rgb(0x16, 0x1b, 0x22))
+            .stroke(egui::Stroke::new(
+                1.0_f32,
+                egui::Color32::from_rgb(0x2a, 0x31, 0x3c),
+            ))
+            .corner_radius(egui::CornerRadius::same(10))
+            .inner_margin(egui::Margin::same(16))
+            .show(ui, |ui| {
+                ui.label(
+                    egui::RichText::new("Voice Models (STT & TTS)")
+                        .size(16.0)
+                        .strong()
+                        .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
+                );
+                ui.add_space(8.0);
+                for spec in curated_voice_models() {
+                    let is_installed = installed.iter().any(|m| m.id == spec.id);
+                    let role_tag = match spec.role {
+                        VoiceRole::Stt => "STT",
+                        VoiceRole::Tts => "TTS",
+                    };
+                    let mb = spec.size_bytes as f64 / 1_048_576.0;
+                    ui.horizontal(|ui| {
+                        ui.vertical(|ui| {
+                            ui.label(
+                                egui::RichText::new(format!(
+                                    "[{}] {}  ({:.1} MB · {})",
+                                    role_tag, spec.display_name, mb, spec.license
+                                ))
+                                .strong()
+                                .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
+                            );
+                            ui.label(
+                                egui::RichText::new(spec.summary)
+                                    .size(11.5)
+                                    .color(egui::Color32::from_rgb(0x8b, 0x94, 0x9e)),
+                            );
+                        });
+                        ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
+                            if is_installed {
+                                if ui
+                                    .add_enabled(!self.job_running, egui::Button::new("Remove"))
+                                    .clicked()
+                                {
+                                    match remove_voice_model(&layout, spec.id) {
+                                        Ok(_) => {
+                                            self.log(format!("Removed voice model '{}'", spec.id))
+                                        }
+                                        Err(e) => self.log(format!("✗ Remove failed: {e}")),
+                                    }
+                                }
+                                ui.colored_label(
+                                    egui::Color32::from_rgb(0x3f, 0xb9, 0x50),
+                                    "✓ Installed",
+                                );
+                            } else if ui
+                                .add_enabled(!self.job_running, egui::Button::new("Download"))
+                                .clicked()
+                            {
+                                let mid = spec.id.to_string();
+                                let lay = layout.clone();
+                                self.spawn_blocking(
+                                    "Installing recommended voice stack",
+                                    move |tx| {
+                                        let _ = tx.send(Job::Log(format!(
+                                            "Downloading voice model '{mid}' …"
+                                        )));
+                                        match download_voice_model_with_progress(&lay, &mid, |_| {})
+                                        {
+                                            Ok(p) => {
+                                                let _ = tx.send(Job::Log(format!(
+                                                    "✓ Verified & installed '{mid}' -> {}",
+                                                    p.display()
+                                                )));
+                                            }
+                                            Err(e) => {
+                                                let _ = tx.send(Job::Log(format!(
+                                                    "✗ Download '{mid}' failed: {e}"
+                                                )));
+                                            }
+                                        }
+                                    },
+                                );
+                            }
+                        });
+                    });
+                    ui.separator();
+                }
+            });
     }
 
     /// Some((active, newer)) when the drive's active version is older than

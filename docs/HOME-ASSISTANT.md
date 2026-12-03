@@ -1,8 +1,48 @@
-# Home Assistant Integration
+# Home Assistant Integration (Experimental)
 
-Plug your USBuddy stick into a **Raspberry Pi**, **Home Assistant Green/Yellow**, **Mini PC**, or **LAN desktop** and use it as a 100% local, offline conversation agent for **Home Assistant Assist** — including smart-home **tool calling** (*"turn off the kitchen lights"*, *"what's the living room temperature?"*) with zero cloud accounts and zero HACS custom components required.
+> **Experimental:** Home Assistant headless appliance mode, the HAOS add-on, and pure-Rust Wyoming STT/TTS voice servers are currently marked **Experimental** (`HA_EXPERIMENTAL = true`) while undergoing live Raspberry Pi / HAOS hardware testing.
 
-USBuddy speaks **Home Assistant's native Ollama API** (`/api/tags`, `/api/show`, `/api/chat`, `/api/generate`, `/api/version`) as well as the standard **OpenAI `/v1` API**, gated behind explicit opt-in (`--homeassistant` or the **Home Assistant (Ollama API)** toggle in the Developer bridge panel) and protected by the same GGUF-header anti-swap RAM gate.
+Plug your USBuddy stick into a **Raspberry Pi**, **Home Assistant Green/Yellow**, **Mini PC**, or **LAN desktop** and use it as a 100% local, offline **LLM + Voice (STT & TTS)** appliance for **Home Assistant Assist** — including smart-home **tool calling** (*"turn off the kitchen lights"*, *"what's the living room temperature?"*) with zero cloud accounts and zero HACS custom components required.
+
+USBuddy speaks:
+- **Home Assistant's native Ollama API** (`/api/tags`, `/api/show`, `/api/chat`, `/api/generate`, `/api/version`) + **OpenAI `/v1`** API on port **`8765`**
+- **Home Assistant's native Wyoming Protocol (TCP)** for local voice:
+  - **Wyoming STT** on port **`10300`**: **Whistle** (Cactus Compute, 16.9 MB CPU-native with keyword biasing), **whisper.cpp**, and **sherpa-onnx** (**Moonshine**, **SenseVoice**)
+  - **Wyoming TTS** on port **`10200`**: **Piper** neural ONNX voices and **Kokoro** (via `sherpa-onnx`, 11–53 voices)
+
+---
+
+## Local Voice Stack (Wyoming STT & TTS)
+
+Install voice engines & models onto your stick via the **Installer GUI → 3 · Voice**, **TUI**, or **CLI**:
+
+```sh
+# Recommended Raspberry Pi stack: Whistle STT (16.9 MB) + Piper TTS (63 MB)
+usbuddy-installer-cli profile set /Volumes/USBUDDY home-assistant
+usbuddy-installer-cli voice install-engine /Volumes/USBUDDY whistle --target linux-arm64
+usbuddy-installer-cli voice install-engine /Volumes/USBUDDY piper --target linux-arm64
+usbuddy-installer-cli voice download /Volumes/USBUDDY whistle-multilingual
+usbuddy-installer-cli voice download /Volumes/USBUDDY piper-en-us-lessac-medium
+
+# Optional: add whisper.cpp or sherpa-onnx (Kokoro TTS / Moonshine / SenseVoice)
+usbuddy-installer-cli voice install-engine /Volumes/USBUDDY sherpa-onnx --target linux-arm64
+usbuddy-installer-cli voice download /Volumes/USBUDDY kokoro-en-v0_19
+```
+
+In Home Assistant, go to **Settings → Devices & Services → Add Integration → Wyoming Protocol**:
+- **Speech-to-Text (Whistle / Whisper / Moonshine):** `<usbuddy-host>` port **`10300`**
+- **Text-to-Speech (Piper / Kokoro):** `<usbuddy-host>` port **`10200`**
+
+Then select USBuddy for **Conversation agent**, **Speech-to-text**, and **Text-to-speech** under **Settings → Voice Assistants → Assist**!
+
+---
+
+## USBuddy × Mimir (100% Local Meeting Notes)
+
+Pair USBuddy with **[Mimir](https://github.com/skullzarmy/Mimir)** (dual-channel mic + system audio meeting transcription powered by **Whistle AI**) for a 100% local, zero-telemetry Fathom alternative:
+1. Choose **USBuddy × Mimir (Meeting Notes)** in the installer (or run `usbuddy-installer-cli profile set <drive> mimir-meetings`).
+2. Record calls locally with Mimir (`mimir start --tail`).
+3. Select the built-in **Mimir Meeting Notes** persona in USBuddy Chat, drop your Mimir transcript in (RAM-only), and generate summaries, key decisions, and action items offline.
 
 ---
 

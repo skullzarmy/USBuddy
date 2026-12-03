@@ -1,6 +1,13 @@
-import { type ChangeEvent, type DragEvent, type FormEvent, type KeyboardEvent, useRef, useState } from "react";
-import { BookOpen, FileText, Paperclip, SendHorizonal, Square, X } from "lucide-react";
+import { type ChangeEvent, type DragEvent, type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
+import { BookOpen, FileText, Mic, MicOff, Paperclip, SendHorizonal, Square, X } from "lucide-react";
 import { useAppStore } from "../store";
+import {
+    type MicRecorder,
+    type VoiceStatus,
+    fetchVoiceStatus,
+    startMicRecorder,
+    transcribeAudioBlob,
+} from "../lib/voice";
 import { Button } from "./ui/button";
 
 export function ChatInput() {
@@ -22,8 +29,44 @@ export function ChatInput() {
     const [text, setText] = useState("");
     const [uploadErr, setUploadErr] = useState<string | null>(null);
     const [dragging, setDragging] = useState(false);
+    const [voiceStatus, setVoiceStatus] = useState<VoiceStatus | null>(null);
+    const [recording, setRecording] = useState(false);
+    const [transcribing, setTranscribing] = useState(false);
+    const recorderRef = useRef<MicRecorder | null>(null);
     const textareaRef = useRef<HTMLTextAreaElement>(null);
     const fileInputRef = useRef<HTMLInputElement>(null);
+
+    useEffect(() => {
+        void fetchVoiceStatus().then(setVoiceStatus);
+    }, []);
+
+    const toggleMic = async () => {
+        setUploadErr(null);
+        if (recording && recorderRef.current) {
+            setRecording(false);
+            setTranscribing(true);
+            try {
+                const wav = await recorderRef.current.stop();
+                recorderRef.current = null;
+                const transcript = await transcribeAudioBlob(wav);
+                if (transcript) {
+                    setText((prev) => (prev.trim() ? `${prev.trim()} ${transcript}` : transcript));
+                    requestAnimationFrame(autoResize);
+                }
+            } catch (err) {
+                setUploadErr((err as Error).message);
+            } finally {
+                setTranscribing(false);
+            }
+            return;
+        }
+        try {
+            recorderRef.current = await startMicRecorder();
+            setRecording(true);
+        } catch (err) {
+            setUploadErr(`Mic unavailable: ${(err as Error).message}`);
+        }
+    };
 
     const knowledgeCount = status?.knowledge_pack_count ?? 0;
 
@@ -166,6 +209,28 @@ export function ChatInput() {
                 >
                     <Paperclip className="h-4 w-4 text-dim" />
                 </Button>
+
+                {voiceStatus?.stt_ready && (
+                    <Button
+                        type="button"
+                        variant={recording ? "danger" : "ghost"}
+                        size="icon"
+                        disabled={transcribing}
+                        onClick={() => void toggleMic()}
+                        title={
+                            recording
+                                ? "Stop recording & transcribe locally"
+                                : `Local speech input (${voiceStatus.active_stt_model ?? "STT"})`
+                        }
+                        aria-label={recording ? "Stop recording" : "Voice input"}
+                    >
+                        {recording ? (
+                            <MicOff className="h-4 w-4" />
+                        ) : (
+                            <Mic className={`h-4 w-4 ${transcribing ? "animate-pulse text-accent" : "text-dim"}`} />
+                        )}
+                    </Button>
+                )}
 
                 <textarea
                     ref={textareaRef}

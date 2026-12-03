@@ -36,6 +36,11 @@ use usbuddy_core::{
     license::{LicensePrefs, LicenseScope},
     platform::detect_platform,
     ram::{RamEstimateInput, assess_fit, detect_memory},
+    voice::{
+        DriveProfile, DriveProfileConfig, VoiceEngineKind, curated_voice_models,
+        download_voice_model_with_progress, install_voice_engine_with_progress,
+        installed_voice_models, voice_engine_statuses,
+    },
 };
 
 const DEFAULT_CATALOG_URL: &str =
@@ -57,10 +62,14 @@ struct Cli {
 enum MenuAction {
     Inspect,
     InitDrive,
+    SetDriveProfile,
     RefreshCatalog,
     ListCatalogModels,
     ListStickPresets,
     ApplyStickPreset,
+    ListVoice,
+    InstallVoiceEngine,
+    DownloadVoiceModel,
     DiscoverDropIns,
     DownloadModel,
     RemoveModel,
@@ -75,10 +84,16 @@ impl MenuAction {
         match self {
             MenuAction::Inspect => "Inspect drive",
             MenuAction::InitDrive => "Initialise drive layout…",
+            MenuAction::SetDriveProfile => "Set installation mode (Chat / HA / Mimir / All)…",
             MenuAction::RefreshCatalog => "Refresh catalog from URL…",
             MenuAction::ListCatalogModels => "List catalog models",
             MenuAction::ListStickPresets => "List stick presets",
             MenuAction::ApplyStickPreset => "Apply stick preset…",
+            MenuAction::ListVoice => "List voice engines & models (Whistle/Whisper/Piper/Kokoro)",
+            MenuAction::InstallVoiceEngine => {
+                "Install voice engine (whistle/whisper/piper/sherpa-onnx)…"
+            }
+            MenuAction::DownloadVoiceModel => "Download voice model…",
             MenuAction::DiscoverDropIns => "Discover drop-in models",
             MenuAction::DownloadModel => "Download catalog model…",
             MenuAction::RemoveModel => "Remove installed model…",
@@ -93,10 +108,14 @@ impl MenuAction {
         &[
             MenuAction::Inspect,
             MenuAction::InitDrive,
+            MenuAction::SetDriveProfile,
             MenuAction::RefreshCatalog,
             MenuAction::ListCatalogModels,
             MenuAction::ListStickPresets,
             MenuAction::ApplyStickPreset,
+            MenuAction::ListVoice,
+            MenuAction::InstallVoiceEngine,
+            MenuAction::DownloadVoiceModel,
             MenuAction::DiscoverDropIns,
             MenuAction::DownloadModel,
             MenuAction::RemoveModel,
@@ -113,11 +132,14 @@ impl MenuAction {
 #[derive(Clone, Debug)]
 enum PendingPrompt {
     InitVersion,
+    DriveProfile,
     CatalogUrl,
     DownloadModelId,
     DownloadModelUrl { model_id: String },
     RemoveModelId,
     ApplyPresetId,
+    InstallVoiceEngine,
+    DownloadVoiceModelId,
     LicenseScope,
 }
 
@@ -198,8 +220,15 @@ impl App {
             MenuAction::InitDrive => {
                 self.prompt = Some((
                     PendingPrompt::InitVersion,
-                    "Runtime version to initialise (e.g. 0.1.0):".into(),
-                    "0.1.0".into(),
+                    "Runtime version to initialise (e.g. 0.1.5):".into(),
+                    compiled_version().into(),
+                ));
+            }
+            MenuAction::SetDriveProfile => {
+                self.prompt = Some((
+                    PendingPrompt::DriveProfile,
+                    "Mode (chat-on-the-go | home-assistant | mimir-meetings | all-in-one):".into(),
+                    DriveProfileConfig::load(&self.layout()).profile.id().into(),
                 ));
             }
             MenuAction::RefreshCatalog => {
@@ -216,6 +245,21 @@ impl App {
                     PendingPrompt::ApplyPresetId,
                     "Preset id (pocket-16gb | coder-64gb | field-64gb):".into(),
                     "pocket-16gb".into(),
+                ));
+            }
+            MenuAction::ListVoice => self.run_list_voice(),
+            MenuAction::InstallVoiceEngine => {
+                self.prompt = Some((
+                    PendingPrompt::InstallVoiceEngine,
+                    "Voice engine (whistle | whisper | piper | sherpa-onnx):".into(),
+                    "whistle".into(),
+                ));
+            }
+            MenuAction::DownloadVoiceModel => {
+                self.prompt = Some((
+                    PendingPrompt::DownloadVoiceModelId,
+                    "Voice model id (e.g. whistle-multilingual, piper-en-us-lessac-medium, kokoro-en-v0_19):".into(),
+                    "whistle-multilingual".into(),
                 ));
             }
             MenuAction::DiscoverDropIns => self.run_discover_drop_ins(),
@@ -252,6 +296,7 @@ impl App {
         };
         match action {
             PendingPrompt::InitVersion => self.run_init(input),
+            PendingPrompt::DriveProfile => self.run_set_profile(input),
             PendingPrompt::CatalogUrl => self.run_refresh_catalog(input),
             PendingPrompt::DownloadModelId => {
                 self.prompt = Some((
@@ -270,7 +315,96 @@ impl App {
             }
             PendingPrompt::RemoveModelId => self.run_remove_model(input),
             PendingPrompt::ApplyPresetId => self.run_apply_preset(input),
+            PendingPrompt::InstallVoiceEngine => self.run_install_voice_engine(input),
+            PendingPrompt::DownloadVoiceModelId => self.run_download_voice_model(input),
             PendingPrompt::LicenseScope => self.run_set_license_scope(input),
+        }
+    }
+
+    fn run_set_profile(&mut self, raw: String) {
+        let Some(prof) = DriveProfile::parse(&raw) else {
+            self.log(format!(
+                "[error] unknown mode '{raw}' (expected chat-on-the-go | home-assistant | mimir-meetings | all-in-one)"
+            ));
+            return;
+        };
+        let layout = self.layout();
+        match DriveProfileConfig::for_profile(prof).save(&layout) {
+            Ok(()) => self.log(format!(
+                "✓ Installation mode set to {} — {}",
+                prof.label(),
+                prof.summary()
+            )),
+            Err(e) => self.log_err("save profile", e),
+        }
+    }
+
+    fn run_list_voice(&mut self) {
+        let layout = self.layout();
+        let ver = layout
+            .read_current()
+            .map(|c| c.active)
+            .unwrap_or_else(|_| compiled_version().to_string());
+        let target = usbuddy_core::engine::EngineTarget::current_host()
+            .unwrap_or(usbuddy_core::engine::EngineTarget::LINUX_X64);
+        self.log(format!("• Voice engines ({}):", target.dir_name()));
+        for st in voice_engine_statuses(&layout, &ver, target) {
+            let state = if st.installed {
+                "installed"
+            } else if st.supported {
+                "not installed"
+            } else {
+                "n/a"
+            };
+            self.log(format!("  - {} [{}]", st.display_name, state));
+        }
+        let installed = installed_voice_models(&layout);
+        self.log("• Curated voice models:".into());
+        for spec in curated_voice_models() {
+            let mark = if installed.iter().any(|m| m.id == spec.id) {
+                "✓"
+            } else {
+                " "
+            };
+            self.log(format!(
+                "  [{mark}] {} ({:.1} MB) — {}",
+                spec.id,
+                spec.size_bytes as f64 / 1_048_576.0,
+                spec.display_name
+            ));
+        }
+    }
+
+    fn run_install_voice_engine(&mut self, raw: String) {
+        let Some(eng) = VoiceEngineKind::parse(&raw) else {
+            self.log(format!("[error] unknown voice engine '{raw}'"));
+            return;
+        };
+        let layout = self.layout();
+        let ver = match layout.read_current() {
+            Ok(c) => c.active,
+            Err(e) => {
+                self.log_err("drive not initialized", e);
+                return;
+            }
+        };
+        let target = usbuddy_core::engine::EngineTarget::current_host()
+            .unwrap_or(usbuddy_core::engine::EngineTarget::LINUX_X64);
+        match install_voice_engine_with_progress(&layout, &ver, eng, target, |_| {}) {
+            Ok(p) => self.log(format!("✓ Installed {} -> {}", eng.id(), p.display())),
+            Err(e) => self.log_err("install voice engine", e),
+        }
+    }
+
+    fn run_download_voice_model(&mut self, model_id: String) {
+        let layout = self.layout();
+        match download_voice_model_with_progress(&layout, model_id.trim(), |_| {}) {
+            Ok(p) => self.log(format!(
+                "✓ Verified & installed '{}' -> {}",
+                model_id.trim(),
+                p.display()
+            )),
+            Err(e) => self.log_err("download voice model", e),
         }
     }
 
