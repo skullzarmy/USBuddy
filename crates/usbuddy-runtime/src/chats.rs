@@ -14,7 +14,11 @@ use std::{
 };
 
 use serde::{Deserialize, Serialize};
-use usbuddy_core::atomic::{atomic_write_json, atomic_write_string};
+use usbuddy_core::{
+    atomic::{atomic_write_json, atomic_write_string},
+    ram::KvCacheType,
+    vault::{VaultKey, try_parse_sealed},
+};
 
 #[derive(Debug, Clone, Serialize, Deserialize)]
 pub struct RuntimePrefs {
@@ -35,6 +39,16 @@ pub struct RuntimePrefs {
     /// length and gated by the RAM advisor.
     #[serde(default = "default_bridge_ctx_tokens")]
     pub bridge_ctx_tokens: u32,
+    /// KV-cache precision passed to `llama-server` (`f16`, `q8_0`, `q4_0`).
+    /// Quantizing KV cache lets 16 GB hosts run larger coding contexts safely
+    /// under the anti-swap RAM gate.
+    #[serde(default)]
+    pub kv_cache_type: KvCacheType,
+    /// Enable draft-model speculative decoding (`-md`) when a catalog entry
+    /// specifies a companion draft model that is installed on the drive and
+    /// passes the combined RAM-fit gate.
+    #[serde(default)]
+    pub speculative_decoding: bool,
 }
 
 fn default_bridge_ctx_tokens() -> u32 {
@@ -47,6 +61,8 @@ impl Default for RuntimePrefs {
             save_chats: false,
             bridge_enabled: false,
             bridge_ctx_tokens: default_bridge_ctx_tokens(),
+            kv_cache_type: KvCacheType::F16,
+            speculative_decoding: false,
         }
     }
 }
@@ -60,6 +76,8 @@ pub struct RuntimePrefsPatch {
     pub save_chats: Option<bool>,
     pub bridge_enabled: Option<bool>,
     pub bridge_ctx_tokens: Option<u32>,
+    pub kv_cache_type: Option<KvCacheType>,
+    pub speculative_decoding: Option<bool>,
 }
 
 impl RuntimePrefs {
@@ -72,6 +90,12 @@ impl RuntimePrefs {
         }
         if let Some(v) = patch.bridge_ctx_tokens {
             self.bridge_ctx_tokens = usbuddy_core::bridge::clamp_ctx_tokens(v, None);
+        }
+        if let Some(v) = patch.kv_cache_type {
+            self.kv_cache_type = v;
+        }
+        if let Some(v) = patch.speculative_decoding {
+            self.speculative_decoding = v;
         }
     }
 
@@ -134,7 +158,30 @@ fn chat_path(chats_dir: &Path, id: &str) -> PathBuf {
     chats_dir.join(format!("{id}.json"))
 }
 
-pub fn list(chats_dir: &Path) -> std::io::Result<Vec<ChatSummary>> {
+fn chat_aad(id: &str) -> Vec<u8> {
+    format!("usbuddy:chat:{id}").into_bytes()
+}
+
+fn decode_chat_body(id: &str, body: &str, key: Option<&VaultKey>) -> std::io::Result<Chat> {
+    if let Some(env) = try_parse_sealed(body) {
+        let Some(key) = key else {
+            return Err(std::io::Error::new(
+                std::io::ErrorKind::PermissionDenied,
+                "vault is locked; unlock the vault to read encrypted chats",
+            ));
+        };
+        let plain = key
+            .open(&env, &chat_aad(id))
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e.to_string()))?;
+        serde_json::from_slice(&plain)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    } else {
+        serde_json::from_str(body)
+            .map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    }
+}
+
+pub fn list(chats_dir: &Path, key: Option<&VaultKey>) -> std::io::Result<Vec<ChatSummary>> {
     let mut out = Vec::new();
     let entries = match fs::read_dir(chats_dir) {
         Ok(e) => e,
@@ -155,7 +202,7 @@ pub fn list(chats_dir: &Path) -> std::io::Result<Vec<ChatSummary>> {
         let Ok(body) = fs::read_to_string(&path) else {
             continue;
         };
-        let Ok(chat) = serde_json::from_str::<Chat>(&body) else {
+        let Ok(chat) = decode_chat_body(id, &body, key) else {
             continue;
         };
         out.push(ChatSummary {
@@ -169,7 +216,7 @@ pub fn list(chats_dir: &Path) -> std::io::Result<Vec<ChatSummary>> {
     Ok(out)
 }
 
-pub fn read(chats_dir: &Path, id: &str) -> std::io::Result<Chat> {
+pub fn read(chats_dir: &Path, id: &str, key: Option<&VaultKey>) -> std::io::Result<Chat> {
     if !valid_id(id) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -177,10 +224,10 @@ pub fn read(chats_dir: &Path, id: &str) -> std::io::Result<Chat> {
         ));
     }
     let body = fs::read_to_string(chat_path(chats_dir, id))?;
-    serde_json::from_str(&body).map_err(|e| std::io::Error::new(std::io::ErrorKind::InvalidData, e))
+    decode_chat_body(id, &body, key)
 }
 
-pub fn write(chats_dir: &Path, chat: &Chat) -> std::io::Result<()> {
+pub fn write(chats_dir: &Path, chat: &Chat, key: Option<&VaultKey>) -> std::io::Result<()> {
     if !valid_id(&chat.id) {
         return Err(std::io::Error::new(
             std::io::ErrorKind::InvalidInput,
@@ -188,8 +235,53 @@ pub fn write(chats_dir: &Path, chat: &Chat) -> std::io::Result<()> {
         ));
     }
     fs::create_dir_all(chats_dir)?;
-    atomic_write_json(&chat_path(chats_dir, &chat.id), chat)
-        .map_err(|e| std::io::Error::other(format!("write chat: {e}")))
+    let path = chat_path(chats_dir, &chat.id);
+    if let Some(key) = key {
+        let plain = serde_json::to_vec(chat)
+            .map_err(|e| std::io::Error::other(format!("serialize chat: {e}")))?;
+        let sealed = key
+            .seal(&plain, &chat_aad(&chat.id))
+            .map_err(|e| std::io::Error::other(format!("seal chat: {e}")))?;
+        atomic_write_json(&path, &sealed)
+            .map_err(|e| std::io::Error::other(format!("write sealed chat: {e}")))
+    } else {
+        atomic_write_json(&path, chat)
+            .map_err(|e| std::io::Error::other(format!("write chat: {e}")))
+    }
+}
+
+/// Atomically encrypts all existing plaintext chats under `chats_dir` using
+/// `key`. Already-sealed chats are left untouched. Returns count migrated.
+pub fn migrate_plaintext_to_vault(chats_dir: &Path, key: &VaultKey) -> std::io::Result<usize> {
+    let entries = match fs::read_dir(chats_dir) {
+        Ok(e) => e,
+        Err(e) if e.kind() == std::io::ErrorKind::NotFound => return Ok(0),
+        Err(e) => return Err(e),
+    };
+    let mut migrated = 0usize;
+    for entry in entries.flatten() {
+        let path = entry.path();
+        let Some(name) = path.file_name().and_then(|s| s.to_str()) else {
+            continue;
+        };
+        let Some(id) = name.strip_suffix(".json") else {
+            continue;
+        };
+        if !valid_id(id) {
+            continue;
+        }
+        let Ok(body) = fs::read_to_string(&path) else {
+            continue;
+        };
+        if try_parse_sealed(&body).is_some() {
+            continue;
+        }
+        if let Ok(chat) = serde_json::from_str::<Chat>(&body) {
+            write(chats_dir, &chat, Some(key))?;
+            migrated += 1;
+        }
+    }
+    Ok(migrated)
 }
 
 pub fn delete(chats_dir: &Path, id: &str) -> std::io::Result<()> {
@@ -225,6 +317,8 @@ mod tests {
             save_chats: true,
             bridge_enabled: true,
             bridge_ctx_tokens: 32_768,
+            kv_cache_type: KvCacheType::Q8_0,
+            speculative_decoding: true,
         };
         // The chat header only ever sends save_chats — it must not reset the
         // bridge settings it knows nothing about.
@@ -235,6 +329,8 @@ mod tests {
         assert!(!prefs.save_chats);
         assert!(prefs.bridge_enabled);
         assert_eq!(prefs.bridge_ctx_tokens, 32_768);
+        assert_eq!(prefs.kv_cache_type, KvCacheType::Q8_0);
+        assert!(prefs.speculative_decoding);
     }
 
     #[test]
@@ -280,11 +376,11 @@ mod tests {
                 content: "hi".into(),
             }],
         };
-        write(dir.path(), &chat).unwrap();
-        let got = read(dir.path(), &id).unwrap();
+        write(dir.path(), &chat, None).unwrap();
+        let got = read(dir.path(), &id, None).unwrap();
         assert_eq!(got.title, "hello");
-        assert_eq!(list(dir.path()).unwrap().len(), 1);
+        assert_eq!(list(dir.path(), None).unwrap().len(), 1);
         delete(dir.path(), &id).unwrap();
-        assert!(list(dir.path()).unwrap().is_empty());
+        assert!(list(dir.path(), None).unwrap().is_empty());
     }
 }

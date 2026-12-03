@@ -40,13 +40,14 @@ export function MessageList() {
             {messages.length === 0 ? (
                 <div className="flex h-full flex-col items-center justify-center gap-4 px-6 text-center">
                     <img src="/assets/icon.png" alt="" className="h-28 w-28 opacity-90 drop-shadow-lg" />
-                    <h2 className="text-xl font-semibold text-fg">Hi, I&rsquo;m USBuddy.</h2>
+                    <h2 className="text-xl font-bold tracking-tight text-fg">USBuddy has your back.</h2>
                     <p className="max-w-sm text-sm text-dim">
                         {llamaRunning ? (
-                            "Model ready. Type a message below to start chatting."
+                            "Doesn't judge. Doesn't narc. Ready when you are."
                         ) : (
                             <>
-                                Pick a model in the sidebar and click <strong>Launch model</strong>.
+                                Doesn&rsquo;t judge. Doesn&rsquo;t narc. Pick a model in the sidebar and hit{" "}
+                                <strong>Launch model</strong>.
                             </>
                         )}
                     </p>

@@ -1,7 +1,9 @@
 use std::{
+    collections::HashMap,
+    io::{BufRead, BufReader},
     net::SocketAddr,
     path::PathBuf,
-    process::Child,
+    process::{Child, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
@@ -13,13 +15,15 @@ use anyhow::Context;
 use axum::{
     Json, Router,
     body::Body,
-    extract::{Path as AxumPath, Request, State},
+    extract::{DefaultBodyLimit, Path as AxumPath, Request, State},
     http::{HeaderMap, Method, StatusCode, Uri, header},
     middleware::{self, Next},
     response::{Html, IntoResponse, Response},
-    routing::{get, post},
+    routing::{delete, get, post},
 };
+use base64::{Engine as _, engine::general_purpose::STANDARD as B64};
 use clap::{Parser, Subcommand};
+use futures_util::StreamExt;
 use serde::{Deserialize, Serialize};
 use tokio::net::TcpListener;
 use tokio::sync::Notify;
@@ -27,10 +31,19 @@ use usbuddy_core::{
     bridge,
     catalog::{Advisory, Catalog, ModelEntry, load_catalog},
     compiled_version,
+    diag::{DriveSpeedReport, GpuBackend, detect_backend_from_llama_log, probe_drive_read_speed},
     gguf::ArchMeta,
+    hash::verify_file_hash,
     layout::{DriveLayout, DropInModel},
     platform::detect_platform,
-    ram::{FitBand, RamDecision, RamEstimateInput, assess_fit, detect_memory},
+    prompts::{PromptPreset, load_presets},
+    ram::{
+        FitBand, KvCacheType, RamDecision, RamEstimateInput, assess_combined_fit, assess_fit,
+        detect_memory,
+    },
+    session_docs::{SessionDocStore, SessionDocSummary},
+    vault::{VaultKey, init_vault, read_secret_file, unlock_vault, write_secret_file},
+    zim::{KnowledgeHit, KnowledgePack, discover_packs, format_knowledge_block, search_packs},
 };
 
 // The web UI is a React SPA built by Vite into ui/web/dist with fixed
@@ -57,8 +70,14 @@ const ICON_PNG: &[u8] = include_bytes!(concat!(
     "/assets/usbuddy-icon.png"
 ));
 
+mod anthropic;
 mod chats;
+mod mcp;
 mod tray;
+
+const BRIDGE_TOKEN_AAD: &[u8] = b"usbuddy:secret:bridge-token";
+/// Max JSON body size for `/api/session/files` (8 MiB raw file ≈ 10.7 MiB base64 + JSON envelope).
+const SESSION_FILE_BODY_LIMIT_BYTES: usize = 12 * 1024 * 1024;
 
 /// Port used internally by llama-server; separate from the runtime's own port.
 const LLAMA_SERVER_PORT: u16 = 8766;
@@ -130,6 +149,14 @@ enum RuntimeCommand {
         #[arg(long)]
         drive: PathBuf,
     },
+    /// Run a stdio MCP server exposing local privacy tools (`summarize_locally`,
+    /// `redact_locally`, `classify_locally`) backed by the model on the drive.
+    Mcp {
+        #[arg(long)]
+        drive: PathBuf,
+        #[arg(long)]
+        model: Option<String>,
+    },
 }
 
 // ---------------------------------------------------------------------------
@@ -159,9 +186,24 @@ struct RuntimeState {
     /// Port this runtime is listening on. Needed by the Origin allowlist and
     /// by the bridge panel, which shows the user the base URL to paste.
     port: u16,
+    /// Loopback port used by the child `llama-server` process (8766 for `serve`,
+    /// or an ephemeral free port for `mcp` so the two never collide).
+    llama_port: u16,
     /// In-RAM cache of the bridge bearer token so authenticating a request
     /// doesn't hit the USB drive on every call. `None` until first read.
     bridge_token: Arc<Mutex<Option<String>>>,
+    /// Unlocked on-drive vault key held strictly in RAM (zeroized on drop).
+    vault_key: Arc<Mutex<Option<VaultKey>>>,
+    /// Non-destructive sequential read benchmark sampled once at startup.
+    drive_speed: DriveSpeedReport,
+    /// Active compute backend detected from `llama-server` startup logs.
+    gpu_backend: Arc<Mutex<GpuBackend>>,
+    /// Ephemeral in-RAM document store for zero-footprint session RAG.
+    session_docs: Arc<Mutex<SessionDocStore>>,
+    /// Session-scoped cache of `(file_len, mtime_secs)` for files already
+    /// SHA256-verified against `catalog.json` during this runtime process,
+    /// avoiding a 30-second 5 GB USB re-hash on idle wake or context reload.
+    verified_hashes: Arc<Mutex<HashMap<PathBuf, (u64, u64)>>>,
 }
 
 /// Everything needed to (re)start llama-server for a given model.
@@ -171,6 +213,8 @@ struct LaunchParams {
     model_path: PathBuf,
     model_bytes: u64,
     context_tokens: u32,
+    kv_cache_type: KvCacheType,
+    speculative_decoding: bool,
 }
 
 fn now_epoch_secs() -> u64 {
@@ -207,6 +251,7 @@ fn main() -> anyhow::Result<()> {
             open_browser,
             idle_timeout_secs,
         } => run_serve(drive, port, open_browser, idle_timeout_secs),
+        RuntimeCommand::Mcp { drive, model } => mcp::run_mcp(drive, model),
     }
 }
 
@@ -269,6 +314,7 @@ async fn serve_http(
     tokio::spawn(async move {
         let _ = tokio::signal::ctrl_c().await;
         kill_llama_server(&cleanup_state.llama_process);
+        clear_ephemeral_ram_state(&cleanup_state);
         cleanup_state.shutdown.notify_waiters();
     });
 
@@ -297,6 +343,9 @@ async fn serve_http(
                         watch_state.idle_timeout_secs
                     );
                     kill_llama_server(&watch_state.llama_process);
+                    // Also auto-lock the vault key and drop ephemeral session docs
+                    // when the session goes idle so nothing sensitive lingers in RAM.
+                    clear_ephemeral_ram_state(&watch_state);
                 }
             }
         });
@@ -308,6 +357,7 @@ async fn serve_http(
         .route("/assets/styles.css", get(styles_css))
         .route("/assets/icon.png", get(icon_png))
         .route("/api/status", get(api_status))
+        .route("/api/diagnostics", get(api_diagnostics))
         .route("/api/launch", post(api_launch))
         .route("/api/stop", post(api_stop))
         .route("/api/shutdown", post(api_shutdown))
@@ -315,18 +365,34 @@ async fn serve_http(
         .route("/api/chat", axum::routing::any(api_chat_proxy))
         .route("/api/chat/{*rest}", axum::routing::any(api_chat_proxy))
         .route("/api/prefs", get(api_get_prefs).put(api_put_prefs))
+        .route("/api/prompts", get(api_list_prompts))
         .route("/api/chats", get(api_list_chats))
         .route(
             "/api/chats/{id}",
             get(api_get_chat).put(api_put_chat).delete(api_delete_chat),
         )
+        .route("/api/vault", get(api_vault_status))
+        .route("/api/vault/enable", post(api_vault_enable))
+        .route("/api/vault/unlock", post(api_vault_unlock))
+        .route("/api/vault/lock", post(api_vault_lock))
+        .route(
+            "/api/session/files",
+            get(api_list_session_files)
+                .post(api_add_session_file)
+                .delete(api_clear_session_files)
+                .layer(DefaultBodyLimit::max(SESSION_FILE_BODY_LIMIT_BYTES)),
+        )
+        .route("/api/session/files/{id}", delete(api_delete_session_file))
+        .route("/api/knowledge", get(api_list_knowledge))
+        .route("/api/knowledge/search", post(api_search_knowledge))
         .route("/api/bridge", get(api_get_bridge).put(api_put_bridge))
         .route("/api/bridge/rotate", post(api_rotate_bridge_token))
-        // OpenAI-compatible editor bridge. Token-gated and disabled by
-        // default — see docs/EDITOR-INTEGRATION.md.
+        // OpenAI- & Anthropic-compatible editor bridge. Token-gated and
+        // disabled by default — see docs/EDITOR-INTEGRATION.md.
         .route("/v1/models", get(v1_models))
         .route("/v1/chat/completions", post(v1_chat_completions))
         .route("/v1/completions", post(v1_completions))
+        .route("/v1/messages", post(v1_messages))
         .layer(middleware::from_fn_with_state(state.clone(), origin_guard))
         .with_state(state.clone());
 
@@ -349,12 +415,22 @@ async fn serve_http(
 // ---------------------------------------------------------------------------
 
 fn load_state(drive: PathBuf, idle_timeout_secs: u64, port: u16) -> anyhow::Result<RuntimeState> {
+    load_state_with_llama_port(drive, idle_timeout_secs, port, LLAMA_SERVER_PORT)
+}
+
+fn load_state_with_llama_port(
+    drive: PathBuf,
+    idle_timeout_secs: u64,
+    port: u16,
+    llama_port: u16,
+) -> anyhow::Result<RuntimeState> {
     let layout = DriveLayout::new(drive);
     let catalog = if layout.catalog_path().exists() {
         Some(load_catalog(&layout.catalog_path())?)
     } else {
         None
     };
+    let drive_speed = probe_drive_read_speed(layout.root());
     Ok(RuntimeState {
         layout,
         catalog,
@@ -365,8 +441,30 @@ fn load_state(drive: PathBuf, idle_timeout_secs: u64, port: u16) -> anyhow::Resu
         last_launch: Arc::new(Mutex::new(None)),
         launch_lock: Arc::new(tokio::sync::Mutex::new(())),
         port,
+        llama_port,
         bridge_token: Arc::new(Mutex::new(None)),
+        vault_key: Arc::new(Mutex::new(None)),
+        drive_speed,
+        gpu_backend: Arc::new(Mutex::new(GpuBackend::Unknown)),
+        session_docs: Arc::new(Mutex::new(SessionDocStore::new())),
+        verified_hashes: Arc::new(Mutex::new(HashMap::new())),
     })
+}
+
+/// Drops sensitive ephemeral RAM state (zeroizes the vault key, clears cached
+/// bridge token if vault is enabled, and drops in-RAM session documents).
+fn clear_ephemeral_ram_state(state: &RuntimeState) {
+    if let Ok(mut key) = state.vault_key.lock() {
+        key.take();
+    }
+    if state.layout.vault_path().exists()
+        && let Ok(mut tok) = state.bridge_token.lock()
+    {
+        tok.take();
+    }
+    if let Ok(mut docs) = state.session_docs.lock() {
+        docs.clear();
+    }
 }
 
 /// Catalog entries whose GGUF is actually present in `models/`.
@@ -440,6 +538,29 @@ fn status_payload(state: &RuntimeState, message: &str) -> RuntimeStatus {
         .collect();
 
     let drop_in_models = present_drop_in_models(state, &catalog_models);
+    let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
+    let vault_enabled = state.layout.vault_path().exists();
+    let vault_unlocked = state.vault_key.lock().map(|g| g.is_some()).unwrap_or(false);
+    let gpu_backend = state
+        .gpu_backend
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(GpuBackend::Unknown);
+    let knowledge_pack_count = discover_packs(&state.layout.knowledge_dir()).len();
+    let active_model_vision = state
+        .last_launch
+        .lock()
+        .ok()
+        .and_then(|g| g.clone())
+        .and_then(|p| {
+            state.catalog.as_ref().and_then(|c| {
+                c.models
+                    .iter()
+                    .find(|m| m.id == p.model_id)
+                    .map(|m| m.mmproj.is_some())
+            })
+        })
+        .unwrap_or(false);
 
     RuntimeStatus {
         message: message.into(),
@@ -454,14 +575,16 @@ fn status_payload(state: &RuntimeState, message: &str) -> RuntimeStatus {
             .iter()
             .zip(catalog_arch_meta.iter())
             .map(|(m, arch)| {
-                let kv_bytes_per_token = arch
+                let kv_f16 = arch
                     .as_ref()
                     .map(|a| a.kv_bytes_per_token_f16())
                     .unwrap_or(FALLBACK_KV_BYTES_PER_TOKEN);
+                let kv_bytes_per_token = prefs.kv_cache_type.scaled_kv_bytes_per_token(kv_f16);
+                let mmproj_bytes = m.mmproj.as_ref().map(|mm| mm.size_bytes).unwrap_or(0);
                 assess_fit(
                     memory,
                     RamEstimateInput {
-                        model_bytes: m.size_bytes,
+                        model_bytes: m.size_bytes.saturating_add(mmproj_bytes),
                         context_tokens: 4_096,
                         kv_bytes_per_token,
                         runtime_overhead_bytes: RUNTIME_OVERHEAD_BYTES,
@@ -471,9 +594,17 @@ fn status_payload(state: &RuntimeState, message: &str) -> RuntimeStatus {
             .collect(),
         catalog_arch_meta,
         llama_running,
-        llama_port: LLAMA_SERVER_PORT,
+        llama_port: state.llama_port,
         idle_timeout_secs: state.idle_timeout_secs,
         last_activity_epoch_secs: state.last_activity.load(Ordering::Relaxed),
+        drive_speed: state.drive_speed.clone(),
+        gpu_backend,
+        vault_enabled,
+        vault_unlocked,
+        knowledge_pack_count,
+        active_model_vision,
+        kv_cache_type: prefs.kv_cache_type,
+        speculative_decoding: prefs.speculative_decoding,
     }
 }
 
@@ -501,19 +632,74 @@ async fn origin_guard(
     let origin = req
         .headers()
         .get(header::ORIGIN)
-        .and_then(|v| v.to_str().ok());
-    if !origin_allowed(origin, state.port) {
+        .and_then(|v| v.to_str().ok())
+        .map(str::to_string);
+    let path = req.uri().path();
+    let is_v1 = path.starts_with("/v1/");
+    let is_ext_origin = is_v1 && extension_origin_allowed(origin.as_deref());
+
+    if !origin_allowed(origin.as_deref(), state.port) && !is_ext_origin {
         return Err(AppError {
             status: StatusCode::FORBIDDEN,
             message: format!(
                 "cross-origin request rejected (Origin: {}). The USBuddy runtime only \
-                 accepts requests from its own UI or from non-browser clients.",
-                origin.unwrap_or("<none>")
+                 accepts requests from its own UI, non-browser clients, or opt-in \
+                 browser extensions on /v1/*.",
+                origin.as_deref().unwrap_or("<none>")
             ),
             openai_type: None,
         });
     }
-    Ok(next.run(req).await)
+
+    // Handle CORS preflight strictly for opt-in browser extensions hitting the
+    // token-gated /v1/* bridge. Never uses `*` and never opens /api/*.
+    if is_ext_origin
+        && req.method() == Method::OPTIONS
+        && let Some(ext_origin) = origin.as_deref()
+    {
+        let mut resp = StatusCode::NO_CONTENT.into_response();
+        attach_extension_cors_headers(resp.headers_mut(), ext_origin);
+        return Ok(resp);
+    }
+
+    let mut resp = next.run(req).await;
+    if is_ext_origin && let Some(ext_origin) = origin.as_deref() {
+        attach_extension_cors_headers(resp.headers_mut(), ext_origin);
+    }
+    Ok(resp)
+}
+
+fn attach_extension_cors_headers(headers: &mut HeaderMap, ext_origin: &str) {
+    if let Ok(val) = header::HeaderValue::from_str(ext_origin) {
+        headers.insert(header::ACCESS_CONTROL_ALLOW_ORIGIN, val);
+    }
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_METHODS,
+        header::HeaderValue::from_static("GET, POST, OPTIONS"),
+    );
+    headers.insert(
+        header::ACCESS_CONTROL_ALLOW_HEADERS,
+        header::HeaderValue::from_static("authorization, content-type, x-api-key"),
+    );
+    headers.insert(header::VARY, header::HeaderValue::from_static("Origin"));
+}
+
+/// Allows `chrome-extension://<id>` and `moz-extension://<id>` strictly on the
+/// bearer-token-gated `/v1/*` bridge so the opt-in USBuddy browser side panel
+/// can talk to localhost without opening `/api/*` or arbitrary web origins.
+fn extension_origin_allowed(origin: Option<&str>) -> bool {
+    let Some(o) = origin.map(str::trim) else {
+        return false;
+    };
+    let rest = o
+        .strip_prefix("chrome-extension://")
+        .or_else(|| o.strip_prefix("moz-extension://"));
+    match rest {
+        Some(id) if !id.is_empty() && id.len() <= 64 => {
+            id.bytes().all(|b| b.is_ascii_alphanumeric() || b == b'-')
+        }
+        _ => false,
+    }
 }
 
 /// `None` (no Origin header) means a non-browser client — allowed. Anything
@@ -590,11 +776,14 @@ async fn api_launch(
             .or_else(|| std::fs::metadata(&model_path).ok().map(|m| m.len()))
             .unwrap_or(0)
     });
+    let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
     let params = LaunchParams {
         model_id: req.model_id.clone(),
         model_path,
         model_bytes,
         context_tokens: req.context_tokens.unwrap_or(4_096),
+        kv_cache_type: prefs.kv_cache_type,
+        speculative_decoding: prefs.speculative_decoding,
     };
 
     let _launching = state.launch_lock.lock().await;
@@ -610,50 +799,155 @@ async fn api_launch(
     Ok(Json(LaunchResponse {
         launched: true,
         model_id: req.model_id,
-        llama_port: LLAMA_SERVER_PORT,
+        llama_port: state.llama_port,
         ram_band: band_label.into(),
     }))
 }
 
-/// Spawns llama-server for `params` and blocks until it is actually serving.
+/// Verifies `path` against `expected_sha` once per `(len, mtime)` in this
+/// runtime session so cold launches always verify integrity while wakes and
+/// swaps don't stall for 30+ seconds re-hashing 5 GB over USB.
+async fn verify_catalog_file_cached(
+    state: &RuntimeState,
+    path: &PathBuf,
+    expected_sha: &str,
+    label: &str,
+) -> Result<(), AppError> {
+    let meta = std::fs::metadata(path)
+        .map_err(|e| AppError::bad_request(format!("cannot stat '{label}': {e}")))?;
+    let mtime_secs = meta
+        .modified()
+        .ok()
+        .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+        .map(|d| d.as_secs())
+        .unwrap_or(0);
+    let fingerprint = (meta.len(), mtime_secs);
+
+    if let Ok(cache) = state.verified_hashes.lock()
+        && cache.get(path) == Some(&fingerprint)
+    {
+        return Ok(());
+    }
+
+    let check_path = path.clone();
+    let sha = expected_sha.to_string();
+    let valid = tokio::task::spawn_blocking(move || verify_file_hash(&check_path, &sha))
+        .await
+        .map_err(|e| AppError::internal(format!("hash verification task failed: {e}")))?
+        .map_err(|e| AppError::bad_request(format!("integrity check failed for '{label}': {e}")))?;
+    if !valid {
+        return Err(AppError::bad_request(format!(
+            "'{label}' failed SHA256 verification against catalog.json — refusing to load"
+        )));
+    }
+    if let Ok(mut cache) = state.verified_hashes.lock() {
+        cache.insert(path.clone(), fingerprint);
+    }
+    Ok(())
+}
 ///
 /// Re-runs the RAM-fit gate on every (re)start — available memory on the
 /// host may have shifted since the original launch, and Red still refuses
 /// (swap-to-disk is the #1 footprint leak). Callers must hold `launch_lock`.
 async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamDecision, AppError> {
     let memory = detect_memory();
-    // Price the KV cache from the model's own attention shape rather than a
-    // single constant. This matters much more now that the editor bridge runs
-    // 16K+ contexts, and it makes the gate agree with the band the UI already
-    // previews for the same model.
-    let kv_bytes_per_token = usbuddy_core::gguf::read_arch_meta(&params.model_path)
+    let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
+
+    // Resolve optional catalog metadata (mmproj vision projector + draft model).
+    let catalog_entry = state.catalog.as_ref().and_then(|c| {
+        c.models
+            .iter()
+            .find(|m| m.id == params.model_id || m.aliases.iter().any(|a| a == &params.model_id))
+    });
+
+    // Verify catalog model SHA256 integrity (cached per (size, mtime) in this
+    // runtime session so wakes/swaps don't stall re-hashing 5 GB over USB).
+    if let Some(entry) = catalog_entry {
+        verify_catalog_file_cached(
+            state,
+            &params.model_path,
+            &entry.sha256,
+            &entry.display_name,
+        )
+        .await?;
+    }
+
+    // Verify optional mmproj vision sidecar integrity on launch if present.
+    let mut mmproj_path: Option<PathBuf> = None;
+    let mut mmproj_bytes: u64 = 0;
+    if let Some(entry) = catalog_entry
+        && let Some(mm) = &entry.mmproj
+    {
+        let candidate = state.layout.models_dir().join(&mm.file_name);
+        if candidate.exists() {
+            verify_catalog_file_cached(state, &candidate, &mm.sha256, &mm.file_name).await?;
+            mmproj_bytes = std::fs::metadata(&candidate)
+                .map(|m| m.len())
+                .unwrap_or(mm.size_bytes);
+            mmproj_path = Some(candidate);
+        }
+    }
+
+    // Price the KV cache from the model's own attention shape scaled by the
+    // selected KV-cache precision (`f16`, `q8_0`, `q4_0`).
+    let kv_f16 = usbuddy_core::gguf::read_arch_meta(&params.model_path)
         .map(|a| a.kv_bytes_per_token_f16())
         .unwrap_or(FALLBACK_KV_BYTES_PER_TOKEN);
-    let decision = assess_fit(
-        memory,
-        RamEstimateInput {
-            model_bytes: params.model_bytes,
-            context_tokens: params.context_tokens,
-            kv_bytes_per_token,
-            runtime_overhead_bytes: RUNTIME_OVERHEAD_BYTES,
-        },
-    );
+    let kv_bytes_per_token = prefs.kv_cache_type.scaled_kv_bytes_per_token(kv_f16);
+    let main_estimate = RamEstimateInput {
+        model_bytes: params.model_bytes.saturating_add(mmproj_bytes),
+        context_tokens: params.context_tokens,
+        kv_bytes_per_token,
+        runtime_overhead_bytes: RUNTIME_OVERHEAD_BYTES,
+    };
+    let decision = assess_fit(memory, main_estimate);
     if decision.band == FitBand::Red {
         return Err(AppError::bad_request(format!(
             "RAM check failed (red band): model requires {} bytes but only {} bytes available. \
-             Reduce model size or shorten context length.",
+             Reduce model size, shorten context length, or enable Q8_0 KV-cache quantization.",
             decision.required_bytes, memory.available_bytes
         )));
     }
 
+    // Optional speculative decoding draft model — gated by the combined RAM
+    // advisor so enabling it can never push the host into swap.
+    let mut draft_path: Option<PathBuf> = None;
+    if prefs.speculative_decoding
+        && let Some(entry) = catalog_entry
+        && let Some(draft_id) = &entry.draft_model_id
+        && let Ok(candidate) = resolve_model_path(state, draft_id)
+    {
+        let draft_bytes = std::fs::metadata(&candidate).map(|m| m.len()).unwrap_or(0);
+        let draft_kv_f16 = usbuddy_core::gguf::read_arch_meta(&candidate)
+            .map(|a| a.kv_bytes_per_token_f16())
+            .unwrap_or(FALLBACK_KV_BYTES_PER_TOKEN / 4);
+        let draft_estimate = RamEstimateInput {
+            model_bytes: draft_bytes,
+            context_tokens: params.context_tokens,
+            kv_bytes_per_token: prefs.kv_cache_type.scaled_kv_bytes_per_token(draft_kv_f16),
+            runtime_overhead_bytes: 128 * 1024 * 1024,
+        };
+        let combined = assess_combined_fit(memory, &[main_estimate, draft_estimate]);
+        if combined.band != FitBand::Red {
+            draft_path = Some(candidate);
+        } else {
+            eprintln!(
+                "USBuddy: skipping speculative draft model '{draft_id}' (combined RAM check was red)"
+            );
+        }
+    }
+
     let llama_bin = resolve_llama_server_bin(state)?;
     kill_llama_server(&state.llama_process);
+    if let Ok(mut b) = state.gpu_backend.lock() {
+        *b = GpuBackend::Unknown;
+    }
 
-    let child = std::process::Command::new(&llama_bin)
-        .arg("--model")
+    let mut cmd = std::process::Command::new(&llama_bin);
+    cmd.arg("--model")
         .arg(&params.model_path)
         .arg("--port")
-        .arg(LLAMA_SERVER_PORT.to_string())
+        .arg(state.llama_port.to_string())
         .arg("--ctx-size")
         .arg(params.context_tokens.to_string())
         .arg("--host")
@@ -663,9 +957,40 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
         // never emits OpenAI-shaped `tool_calls`, which means agent mode in
         // Cline/Continue/Roo simply doesn't work — and templated models get
         // better-formed prompts in the chat UI too.
-        .arg("--jinja")
+        .arg("--jinja");
+
+    for arg in prefs.kv_cache_type.llama_server_args() {
+        cmd.arg(arg);
+    }
+    if let Some(mm) = &mmproj_path {
+        cmd.arg("--mmproj").arg(mm);
+    }
+    if let Some(draft) = &draft_path {
+        cmd.arg("--model-draft").arg(draft);
+    }
+
+    let mut child = cmd
+        .stderr(Stdio::piped())
         .spawn()
         .map_err(|e| AppError::internal(format!("failed to spawn llama-server: {e}")))?;
+
+    // Tap llama-server stderr to detect the active compute backend (Metal /
+    // CUDA / Vulkan / ROCm / CPU) while still echoing logs to our stderr.
+    if let Some(stderr) = child.stderr.take() {
+        let backend_slot = state.gpu_backend.clone();
+        std::thread::spawn(move || {
+            let reader = BufReader::new(stderr);
+            for line in reader.lines().map_while(Result::ok) {
+                if let Some(detected) = detect_backend_from_llama_log(&line)
+                    && let Ok(mut slot) = backend_slot.lock()
+                    && (*slot == GpuBackend::Unknown || *slot == GpuBackend::Cpu)
+                {
+                    *slot = detected;
+                }
+                eprintln!("{line}");
+            }
+        });
+    }
 
     *state.llama_process.lock().unwrap() = Some(child);
 
@@ -675,7 +1000,7 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
     // 5–30s later. Any chat request in that window gets HTTP 503 with
     // {"error":{"message":"Loading model"}}, which the UI renders verbatim.
     // We hold the request open until the engine is actually serving.
-    if let Err(reason) = wait_for_llama_ready(&state.llama_process).await {
+    if let Err(reason) = wait_for_llama_ready(&state.llama_process, state.llama_port).await {
         kill_llama_server(&state.llama_process);
         return Err(AppError::bad_gateway(format!(
             "llama-server failed to become ready: {reason}"
@@ -744,8 +1069,11 @@ fn llama_alive(state: &RuntimeState) -> Result<bool, AppError> {
 ///
 /// A connect-refused before the port binds is also treated as "still
 /// starting." Any exit by the child process is fatal — we report it.
-async fn wait_for_llama_ready(process: &Mutex<Option<Child>>) -> Result<(), String> {
-    let health_url = format!("http://127.0.0.1:{LLAMA_SERVER_PORT}/health");
+async fn wait_for_llama_ready(
+    process: &Mutex<Option<Child>>,
+    llama_port: u16,
+) -> Result<(), String> {
+    let health_url = format!("http://127.0.0.1:{llama_port}/health");
     let client = reqwest::Client::builder()
         .timeout(Duration::from_secs(2))
         .build()
@@ -809,6 +1137,7 @@ async fn api_stop(State(state): State<Arc<RuntimeState>>) -> Json<serde_json::Va
 /// from external tooling.
 async fn api_shutdown(State(state): State<Arc<RuntimeState>>) -> Json<serde_json::Value> {
     kill_llama_server(&state.llama_process);
+    clear_ephemeral_ram_state(&state);
     state.shutdown.notify_waiters();
     spawn_exit_backstop();
     Json(serde_json::json!({ "shutting_down": true }))
@@ -831,6 +1160,7 @@ fn spawn_exit_backstop() {
 /// (which lives on the drive) has fully exited and the volume can let go.
 async fn api_shutdown_eject(State(state): State<Arc<RuntimeState>>) -> Json<serde_json::Value> {
     kill_llama_server(&state.llama_process);
+    clear_ephemeral_ram_state(&state);
     let eject_scheduled = match usbuddy_core::eject::spawn_detached_eject(state.layout.root()) {
         Ok(()) => true,
         Err(e) => {
@@ -844,6 +1174,11 @@ async fn api_shutdown_eject(State(state): State<Arc<RuntimeState>>) -> Json<serd
 }
 
 /// Transparent reverse-proxy: `/api/chat/**` → llama-server `/v1/chat/**`.
+///
+/// When ephemeral in-RAM session documents are attached or offline `.zim`
+/// knowledge grounding is requested via `x-usbuddy-knowledge: 1`, injects
+/// relevant BM25 / ZIM excerpts as a system message strictly in RAM before
+/// forwarding to `llama-server`.
 async fn api_chat_proxy(
     State(state): State<Arc<RuntimeState>>,
     method: Method,
@@ -855,10 +1190,110 @@ async fn api_chat_proxy(
     ensure_llama_running(&state).await?;
     let path = uri.path().replacen("/api/chat", "/v1/chat", 1);
     let query = uri.query().map(|q| format!("?{q}")).unwrap_or_default();
-    let body_bytes = axum::body::to_bytes(body, CHAT_BODY_LIMIT_BYTES)
+    let mut body_bytes = axum::body::to_bytes(body, CHAT_BODY_LIMIT_BYTES)
         .await
         .map_err(|e| AppError::internal(e.to_string()))?;
-    proxy_to_llama(method, &path, &query, &headers, body_bytes).await
+
+    let use_knowledge = headers
+        .get("x-usbuddy-knowledge")
+        .and_then(|v| v.to_str().ok())
+        .is_some_and(|v| v == "1" || v.eq_ignore_ascii_case("true"));
+    let has_docs = state
+        .session_docs
+        .lock()
+        .map(|d| !d.is_empty())
+        .unwrap_or(false);
+
+    if method == Method::POST
+        && path.ends_with("/completions")
+        && (has_docs || use_knowledge)
+        && let Ok(mut json_body) = serde_json::from_slice::<serde_json::Value>(&body_bytes)
+        && let Some(query_text) = extract_last_user_text(&json_body)
+    {
+        let mut context_blocks = Vec::new();
+        if has_docs
+            && let Ok(docs) = state.session_docs.lock()
+            && let Some(block) = docs.format_context_block(&query_text, 4, 6_000)
+        {
+            context_blocks.push(block);
+        }
+        if use_knowledge {
+            let knowledge_dir = state.layout.knowledge_dir();
+            let q = query_text.clone();
+            if let Ok(Some(block)) = tokio::task::spawn_blocking(move || {
+                format_knowledge_block(&knowledge_dir, &q, 3, 1_500)
+            })
+            .await
+            {
+                context_blocks.push(block);
+            }
+        }
+        if !context_blocks.is_empty()
+            && let Some(msgs) = json_body.get_mut("messages").and_then(|m| m.as_array_mut())
+        {
+            let combined = context_blocks.join("\n");
+            // Merge into an existing leading system message rather than
+            // inserting a second consecutive system turn (which strict Jinja
+            // templates like Llama 3 / Gemma reject).
+            let merged_into_existing = msgs.first_mut().is_some_and(|first| {
+                if first.get("role").and_then(|r| r.as_str()) == Some("system")
+                    && let Some(existing) = first.get("content").and_then(|c| c.as_str())
+                {
+                    let updated = format!("{existing}\n\n{combined}");
+                    first["content"] = serde_json::Value::String(updated);
+                    true
+                } else {
+                    false
+                }
+            });
+            if !merged_into_existing {
+                msgs.insert(
+                    0,
+                    serde_json::json!({
+                        "role": "system",
+                        "content": combined,
+                    }),
+                );
+            }
+            if let Ok(encoded) = serde_json::to_vec(&json_body) {
+                body_bytes = axum::body::Bytes::from(encoded);
+            }
+        }
+    }
+
+    proxy_to_llama(
+        state.llama_port,
+        method,
+        &path,
+        &query,
+        &headers,
+        body_bytes,
+    )
+    .await
+}
+
+fn extract_last_user_text(body: &serde_json::Value) -> Option<String> {
+    let msgs = body.get("messages")?.as_array()?;
+    for msg in msgs.iter().rev() {
+        if msg.get("role").and_then(|r| r.as_str()) != Some("user") {
+            continue;
+        }
+        match msg.get("content") {
+            Some(serde_json::Value::String(s)) if !s.trim().is_empty() => return Some(s.clone()),
+            Some(serde_json::Value::Array(parts)) => {
+                let joined: String = parts
+                    .iter()
+                    .filter_map(|p| p.get("text").and_then(|t| t.as_str()))
+                    .collect::<Vec<_>>()
+                    .join(" ");
+                if !joined.trim().is_empty() {
+                    return Some(joined);
+                }
+            }
+            _ => {}
+        }
+    }
+    None
 }
 
 /// Forwards an already-buffered request to llama-server and streams the
@@ -867,6 +1302,7 @@ async fn api_chat_proxy(
 /// `path` is the upstream path (`/v1/chat/completions`), `query` the raw
 /// query string including its leading `?`, or empty.
 async fn proxy_to_llama(
+    llama_port: u16,
     method: Method,
     path: &str,
     query: &str,
@@ -874,7 +1310,7 @@ async fn proxy_to_llama(
     body_bytes: axum::body::Bytes,
 ) -> Result<Response, AppError> {
     let client = reqwest::Client::new();
-    let upstream = format!("http://127.0.0.1:{LLAMA_SERVER_PORT}{path}{query}");
+    let upstream = format!("http://127.0.0.1:{llama_port}{path}{query}");
 
     let mut upstream_req = client.request(method, &upstream).body(body_bytes);
     for (name, value) in headers {
@@ -941,10 +1377,15 @@ async fn api_put_prefs(
     Ok(Json(prefs))
 }
 
+fn active_vault_key(state: &RuntimeState) -> Option<VaultKey> {
+    state.vault_key.lock().ok().and_then(|g| g.clone())
+}
+
 async fn api_list_chats(
     State(state): State<Arc<RuntimeState>>,
 ) -> Result<Json<Vec<chats::ChatSummary>>, AppError> {
-    chats::list(&state.layout.chats_dir())
+    let key = active_vault_key(&state);
+    chats::list(&state.layout.chats_dir(), key.as_ref())
         .map(Json)
         .map_err(|e| AppError::internal(e.to_string()))
 }
@@ -953,7 +1394,8 @@ async fn api_get_chat(
     State(state): State<Arc<RuntimeState>>,
     AxumPath(id): AxumPath<String>,
 ) -> Result<Json<chats::Chat>, AppError> {
-    match chats::read(&state.layout.chats_dir(), &id) {
+    let key = active_vault_key(&state);
+    match chats::read(&state.layout.chats_dir(), &id, key.as_ref()) {
         Ok(c) => Ok(Json(c)),
         Err(e) if e.kind() == std::io::ErrorKind::NotFound => {
             Err(AppError::bad_request("chat not found"))
@@ -961,6 +1403,11 @@ async fn api_get_chat(
         Err(e) if e.kind() == std::io::ErrorKind::InvalidInput => {
             Err(AppError::bad_request(e.to_string()))
         }
+        Err(e) if e.kind() == std::io::ErrorKind::PermissionDenied => Err(AppError {
+            status: StatusCode::LOCKED,
+            message: e.to_string(),
+            openai_type: None,
+        }),
         Err(e) => Err(AppError::internal(e.to_string())),
     }
 }
@@ -970,9 +1417,18 @@ async fn api_put_chat(
     AxumPath(id): AxumPath<String>,
     Json(mut chat): Json<chats::Chat>,
 ) -> Result<Json<chats::Chat>, AppError> {
+    let vault_enabled = state.layout.vault_path().exists();
+    let key = active_vault_key(&state);
+    if vault_enabled && key.is_none() {
+        return Err(AppError {
+            status: StatusCode::LOCKED,
+            message: "vault is locked; unlock the vault before saving chats".into(),
+            openai_type: None,
+        });
+    }
     // Don't let a mismatched body silently save under the URL id.
     chat.id = id;
-    chats::write(&state.layout.chats_dir(), &chat)
+    chats::write(&state.layout.chats_dir(), &chat, key.as_ref())
         .map_err(|e| AppError::internal(e.to_string()))?;
     Ok(Json(chat))
 }
@@ -986,6 +1442,206 @@ async fn api_delete_chat(
 }
 
 // ---------------------------------------------------------------------------
+// Route handlers — diagnostics, vault, prompts, session docs, offline ZIM
+// ---------------------------------------------------------------------------
+
+async fn api_diagnostics(State(state): State<Arc<RuntimeState>>) -> Json<DiagnosticsResponse> {
+    let gpu_backend = state
+        .gpu_backend
+        .lock()
+        .map(|g| *g)
+        .unwrap_or(GpuBackend::Unknown);
+    Json(DiagnosticsResponse {
+        drive_speed: state.drive_speed.clone(),
+        gpu_backend,
+        gpu_backend_label: gpu_backend.label().into(),
+    })
+}
+
+async fn api_vault_status(State(state): State<Arc<RuntimeState>>) -> Json<VaultStatusResponse> {
+    let enabled = state.layout.vault_path().exists();
+    let unlocked = state.vault_key.lock().map(|g| g.is_some()).unwrap_or(false);
+    Json(VaultStatusResponse { enabled, unlocked })
+}
+
+async fn api_vault_enable(
+    State(state): State<Arc<RuntimeState>>,
+    Json(req): Json<VaultPassphraseRequest>,
+) -> Result<Json<VaultEnableResponse>, AppError> {
+    let vault_path = state.layout.vault_path();
+    if vault_path.exists() {
+        return Err(AppError::bad_request(
+            "vault is already enabled on this drive; unlock it instead",
+        ));
+    }
+    let chats_dir = state.layout.chats_dir();
+    let passphrase = req.passphrase;
+
+    // Argon2id (64 MiB) + atomic chat migration run on a blocking thread so
+    // Tokio workers stay responsive. `.usbuddy/bridge-token` stays plaintext
+    // per docs/EDITOR-INTEGRATION.md so configured editors keep working across
+    // sessions without requiring a vault unlock first.
+    let (key, migrated_chats) = tokio::task::spawn_blocking(move || {
+        let key = init_vault(&vault_path, &passphrase)
+            .map_err(|e| AppError::bad_request(e.to_string()))?;
+        let migrated_chats = chats::migrate_plaintext_to_vault(&chats_dir, &key)
+            .map_err(|e| AppError::internal(format!("migrating chats to vault: {e}")))?;
+        Ok::<_, AppError>((key, migrated_chats))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("vault init task failed: {e}")))??;
+
+    *state
+        .vault_key
+        .lock()
+        .map_err(|_| AppError::internal("vault mutex poisoned"))? = Some(key);
+
+    Ok(Json(VaultEnableResponse {
+        enabled: true,
+        unlocked: true,
+        migrated_chats,
+    }))
+}
+
+async fn api_vault_unlock(
+    State(state): State<Arc<RuntimeState>>,
+    Json(req): Json<VaultPassphraseRequest>,
+) -> Result<Json<VaultStatusResponse>, AppError> {
+    let vault_path = state.layout.vault_path();
+    if !vault_path.exists() {
+        return Err(AppError::bad_request("vault is not enabled on this drive"));
+    }
+    let passphrase = req.passphrase;
+    let key = tokio::task::spawn_blocking(move || unlock_vault(&vault_path, &passphrase))
+        .await
+        .map_err(|e| AppError::internal(format!("vault unlock task failed: {e}")))?
+        .map_err(|_| AppError {
+            status: StatusCode::UNAUTHORIZED,
+            message: "incorrect vault passphrase".into(),
+            openai_type: None,
+        })?;
+
+    // Self-heal sticks whose `bridge-token` was sealed by an earlier build:
+    // unwrap it back to plaintext atomically so editors never break on lock.
+    let bridge_path = state.layout.bridge_token_path();
+    if let Ok(raw) = std::fs::read_to_string(&bridge_path)
+        && usbuddy_core::vault::try_parse_sealed(&raw).is_some()
+        && let Ok(Some(plain)) = read_secret_file(&bridge_path, BRIDGE_TOKEN_AAD, Some(&key))
+    {
+        let _ = write_secret_file(&bridge_path, &plain, BRIDGE_TOKEN_AAD, None);
+        if let Ok(mut cached) = state.bridge_token.lock() {
+            *cached = Some(plain);
+        }
+    }
+
+    *state
+        .vault_key
+        .lock()
+        .map_err(|_| AppError::internal("vault mutex poisoned"))? = Some(key);
+    Ok(Json(VaultStatusResponse {
+        enabled: true,
+        unlocked: true,
+    }))
+}
+
+async fn api_vault_lock(State(state): State<Arc<RuntimeState>>) -> Json<VaultStatusResponse> {
+    if let Ok(mut key) = state.vault_key.lock() {
+        key.take();
+    }
+    if state.layout.vault_path().exists()
+        && let Ok(mut tok) = state.bridge_token.lock()
+    {
+        tok.take();
+    }
+    Json(VaultStatusResponse {
+        enabled: state.layout.vault_path().exists(),
+        unlocked: false,
+    })
+}
+
+async fn api_list_prompts(State(state): State<Arc<RuntimeState>>) -> Json<Vec<PromptPreset>> {
+    Json(load_presets(&state.layout.prompts_dir()))
+}
+
+async fn api_list_session_files(
+    State(state): State<Arc<RuntimeState>>,
+) -> Result<Json<Vec<SessionDocSummary>>, AppError> {
+    let docs = state
+        .session_docs
+        .lock()
+        .map_err(|_| AppError::internal("session docs mutex poisoned"))?;
+    Ok(Json(docs.list()))
+}
+
+async fn api_add_session_file(
+    State(state): State<Arc<RuntimeState>>,
+    Json(req): Json<SessionFileUpload>,
+) -> Result<Json<SessionDocSummary>, AppError> {
+    let docs_slot = state.session_docs.clone();
+    let summary = tokio::task::spawn_blocking(move || {
+        let raw = if let Some(b64) = req.content_base64 {
+            B64.decode(b64.trim())
+                .map_err(|e| AppError::bad_request(format!("invalid base64 payload: {e}")))?
+        } else if let Some(text) = req.content_text {
+            text.into_bytes()
+        } else {
+            return Err(AppError::bad_request(
+                "expected 'content_text' or 'content_base64'",
+            ));
+        };
+        let mut docs = docs_slot
+            .lock()
+            .map_err(|_| AppError::internal("session docs mutex poisoned"))?;
+        docs.add_file(&req.name, &raw)
+            .map_err(|e| AppError::bad_request(e.to_string()))
+    })
+    .await
+    .map_err(|e| AppError::internal(format!("session doc parse task failed: {e}")))??;
+    Ok(Json(summary))
+}
+
+async fn api_delete_session_file(
+    State(state): State<Arc<RuntimeState>>,
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let mut docs = state
+        .session_docs
+        .lock()
+        .map_err(|_| AppError::internal("session docs mutex poisoned"))?;
+    let removed = docs.remove(&id);
+    Ok(Json(serde_json::json!({ "removed": removed })))
+}
+
+async fn api_clear_session_files(
+    State(state): State<Arc<RuntimeState>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let mut docs = state
+        .session_docs
+        .lock()
+        .map_err(|_| AppError::internal("session docs mutex poisoned"))?;
+    docs.clear();
+    Ok(Json(serde_json::json!({ "cleared": true })))
+}
+
+async fn api_list_knowledge(State(state): State<Arc<RuntimeState>>) -> Json<Vec<KnowledgePack>> {
+    Json(discover_packs(&state.layout.knowledge_dir()))
+}
+
+async fn api_search_knowledge(
+    State(state): State<Arc<RuntimeState>>,
+    Json(req): Json<KnowledgeSearchRequest>,
+) -> Json<Vec<KnowledgeHit>> {
+    let limit = req.limit.unwrap_or(5).clamp(1, 10);
+    let knowledge_dir = state.layout.knowledge_dir();
+    let query = req.query;
+    let hits =
+        tokio::task::spawn_blocking(move || search_packs(&knowledge_dir, &query, limit, 1_200))
+            .await
+            .unwrap_or_default();
+    Json(hits)
+}
+
+// ---------------------------------------------------------------------------
 // Route handlers — editor bridge (OpenAI-compatible /v1)
 // ---------------------------------------------------------------------------
 
@@ -996,6 +1652,16 @@ async fn api_delete_chat(
 /// the user explicitly drove — enabling the bridge, rotating the token, or
 /// serving a request while the bridge is already enabled. Merely *reading*
 /// the bridge panel must not write to the drive.
+fn bridge_token_is_sealed_and_locked(state: &RuntimeState) -> bool {
+    let path = state.layout.bridge_token_path();
+    if active_vault_key(state).is_some() {
+        return false;
+    }
+    std::fs::read_to_string(&path)
+        .ok()
+        .is_some_and(|raw| usbuddy_core::vault::try_parse_sealed(&raw).is_some())
+}
+
 fn bridge_token(state: &RuntimeState, create: bool) -> Result<Option<String>, AppError> {
     {
         let cached = state
@@ -1008,16 +1674,27 @@ fn bridge_token(state: &RuntimeState, create: bool) -> Result<Option<String>, Ap
     }
 
     let path = state.layout.bridge_token_path();
-    let token = if create {
-        Some(
-            bridge::load_or_create_token(&path)
-                .map_err(|e| AppError::internal(format!("bridge token: {e}")))?,
-        )
+    let key = active_vault_key(state);
+    let existing = match read_secret_file(&path, BRIDGE_TOKEN_AAD, key.as_ref()) {
+        Ok(v) => v,
+        Err(_) => {
+            // Legacy sealed bridge-token while vault is locked — return None
+            // so the bridge panel can render a clear unlock prompt instead of
+            // failing PUT /api/bridge with 423.
+            return Ok(None);
+        }
+    };
+
+    let token = if let Some(tok) = existing {
+        Some(tok)
+    } else if create {
+        let fresh = bridge::generate_token()
+            .map_err(|e| AppError::internal(format!("generating bridge token: {e}")))?;
+        write_secret_file(&path, &fresh, BRIDGE_TOKEN_AAD, None)
+            .map_err(|e| AppError::internal(format!("saving bridge token: {e}")))?;
+        Some(fresh)
     } else {
-        std::fs::read_to_string(&path)
-            .ok()
-            .map(|s| s.trim().to_string())
-            .filter(|s| !s.is_empty())
+        None
     };
 
     if let Some(token) = &token {
@@ -1111,11 +1788,14 @@ fn resolve_bridge_model(state: &RuntimeState, name: &str, ctx_tokens: u32) -> Op
 
     // Never ask llama-server for more context than the model was trained for.
     let trained_cap = usbuddy_core::gguf::read_arch_meta(&model_path).map(|a| a.context_length);
+    let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
     Some(LaunchParams {
         model_id,
         model_path,
         model_bytes,
         context_tokens: bridge::clamp_ctx_tokens(ctx_tokens, trained_cap),
+        kv_cache_type: prefs.kv_cache_type,
+        speculative_decoding: prefs.speculative_decoding,
     })
 }
 
@@ -1138,31 +1818,50 @@ async fn ensure_bridge_model(
         .map_err(|_| AppError::internal("last-launch mutex poisoned"))?
         .clone();
 
-    let resolved = requested
+    let normalized_req = requested
         .map(str::trim)
-        .filter(|m| !m.is_empty())
-        .and_then(|m| resolve_bridge_model(state, m, ctx_tokens));
+        .filter(|m| !m.is_empty() && !m.eq_ignore_ascii_case("auto"));
+
+    // Fast path: caller asked for "auto" / omitted model and a model is
+    // already alive (e.g. launched from the chat UI) — reuse it immediately
+    // with zero reload or re-hash latency.
+    if normalized_req.is_none()
+        && running
+        && let Some(prev) = loaded.as_ref()
+    {
+        return Ok(prev.model_id.clone());
+    }
+
+    let resolved = normalized_req.and_then(|m| resolve_bridge_model(state, m, ctx_tokens));
 
     let params = match resolved {
         Some(p) => p,
         // Unrecognized or absent model name. If we already have something
         // loaded (or idle-unloaded but remembered), serve that instead of
-        // failing a request we can obviously satisfy — clients hardcode and
-        // mangle model names, and a working completion beats a 400.
+        // failing a request we can obviously satisfy. If nothing has ever been
+        // launched yet and caller asked for "auto"/empty, start the first
+        // installed model on the stick automatically.
         None => match loaded.clone() {
             Some(prev) => prev,
             None => {
                 let ids = bridge_model_ids(state);
-                let available = if ids.is_empty() {
-                    "none — this drive has no models installed".to_string()
+                if normalized_req.is_none()
+                    && let Some(first_id) = ids.first()
+                    && let Some(auto_params) = resolve_bridge_model(state, first_id, ctx_tokens)
+                {
+                    auto_params
                 } else {
-                    ids.join(", ")
-                };
-                return Err(AppError::bad_request(format!(
-                    "model '{}' is not on this drive. Available: {available}",
-                    requested.unwrap_or("").trim()
-                ))
-                .with_openai_type("invalid_request_error"));
+                    let available = if ids.is_empty() {
+                        "none — this drive has no models installed".to_string()
+                    } else {
+                        ids.join(", ")
+                    };
+                    return Err(AppError::bad_request(format!(
+                        "model '{}' is not on this drive. Available: {available}",
+                        requested.unwrap_or("").trim()
+                    ))
+                    .with_openai_type("invalid_request_error"));
+                }
             }
         },
     };
@@ -1173,7 +1872,10 @@ async fn ensure_bridge_model(
     // whose trained cap is below the pref doesn't reload forever.
     let already_serving = running
         && loaded.as_ref().is_some_and(|p| {
-            p.model_id == params.model_id && p.context_tokens == params.context_tokens
+            p.model_id == params.model_id
+                && p.context_tokens == params.context_tokens
+                && p.kv_cache_type == params.kv_cache_type
+                && p.speculative_decoding == params.speculative_decoding
         });
     if already_serving {
         return Ok(params.model_id);
@@ -1204,17 +1906,39 @@ async fn v1_models(
 ) -> Result<Json<OpenAiModelList>, AppError> {
     bridge_guard(&state, &headers)?;
     let created = now_epoch_secs();
-    Ok(Json(OpenAiModelList {
-        object: "list",
-        data: bridge_model_ids(&state)
-            .into_iter()
-            .map(|id| OpenAiModel {
+    let running = state
+        .llama_process
+        .lock()
+        .map(|g| g.is_some())
+        .unwrap_or(false);
+    let active_id = if running {
+        state
+            .last_launch
+            .lock()
+            .ok()
+            .and_then(|g| g.as_ref().map(|p| p.model_id.clone()))
+    } else {
+        None
+    };
+
+    let mut data: Vec<OpenAiModel> = bridge_model_ids(&state)
+        .into_iter()
+        .map(|id| {
+            let is_active = active_id.as_deref() == Some(id.as_str());
+            OpenAiModel {
                 id,
                 object: "model",
                 created,
                 owned_by: "usbuddy",
-            })
-            .collect(),
+                active: if is_active { Some(true) } else { None },
+            }
+        })
+        .collect();
+    data.sort_by_key(|m| !m.active.unwrap_or(false));
+
+    Ok(Json(OpenAiModelList {
+        object: "list",
+        data,
     }))
 }
 
@@ -1232,6 +1956,110 @@ async fn v1_completions(
     body: Body,
 ) -> Result<Response, AppError> {
     bridge_completion(state, headers, body, "/v1/completions").await
+}
+
+/// Anthropic Messages API (`POST /v1/messages`) over the same token-gated,
+/// origin-checked Developer Bridge. Unlocks Claude Code and Anthropic-SDK
+/// tools against the local model on the USB stick.
+async fn v1_messages(
+    State(state): State<Arc<RuntimeState>>,
+    headers: HeaderMap,
+    body: Body,
+) -> Result<Response, AppError> {
+    let prefs = bridge_guard(&state, &headers)?;
+    touch_activity(&state);
+
+    let body_bytes = axum::body::to_bytes(body, BRIDGE_BODY_LIMIT_BYTES)
+        .await
+        .map_err(|e| {
+            AppError::bad_request(format!("request body too large or unreadable: {e}"))
+                .with_openai_type("invalid_request_error")
+        })?;
+    let anth_req: serde_json::Value = serde_json::from_slice(&body_bytes).map_err(|e| {
+        AppError::bad_request(format!("invalid JSON body: {e}"))
+            .with_openai_type("invalid_request_error")
+    })?;
+
+    let requested = anth_req
+        .get("model")
+        .and_then(|m| m.as_str())
+        .map(str::to_string);
+    let served_model =
+        ensure_bridge_model(&state, requested.as_deref(), prefs.bridge_ctx_tokens).await?;
+    touch_activity(&state);
+
+    let (openai_req, stream) = anthropic::anthropic_to_openai_request(&anth_req)
+        .map_err(|e| AppError::bad_request(e).with_openai_type("invalid_request_error"))?;
+
+    let client = reqwest::Client::new();
+    let upstream = format!("http://127.0.0.1:{}/v1/chat/completions", state.llama_port);
+    let resp = client
+        .post(&upstream)
+        .json(&openai_req)
+        .send()
+        .await
+        .map_err(|e| {
+            AppError::bad_gateway(format!("llama-server unreachable: {e}")).into_openai()
+        })?;
+
+    if !resp.status().is_success() {
+        let status =
+            StatusCode::from_u16(resp.status().as_u16()).unwrap_or(StatusCode::BAD_GATEWAY);
+        let text = resp.text().await.unwrap_or_default();
+        return Err(AppError {
+            status,
+            message: text,
+            openai_type: Some("api_error"),
+        });
+    }
+
+    if !stream {
+        let oai_json: serde_json::Value = resp.json().await.map_err(|e| {
+            AppError::bad_gateway(format!("invalid upstream JSON: {e}")).into_openai()
+        })?;
+        let anth_json = anthropic::openai_to_anthropic_response(&oai_json, &served_model);
+        return Ok(Json(anth_json).into_response());
+    }
+
+    // True incremental SSE streaming: translate each upstream chunk on the fly
+    // and flush Anthropic SSE frames immediately to the client.
+    let mut byte_stream = resp.bytes_stream();
+    let mut translator = anthropic::AnthropicSseTranslator::new(served_model);
+    let (tx, mut rx) = tokio::sync::mpsc::channel::<Result<axum::body::Bytes, std::io::Error>>(32);
+
+    tokio::spawn(async move {
+        while let Some(item) = byte_stream.next().await {
+            match item {
+                Ok(chunk) => {
+                    let events = translator.push_bytes(&chunk);
+                    if !events.is_empty()
+                        && tx.send(Ok(axum::body::Bytes::from(events))).await.is_err()
+                    {
+                        return;
+                    }
+                }
+                Err(e) => {
+                    let _ = tx.send(Err(std::io::Error::other(e.to_string()))).await;
+                    return;
+                }
+            }
+        }
+        let tail = translator.finish();
+        if !tail.is_empty() {
+            let _ = tx.send(Ok(axum::body::Bytes::from(tail))).await;
+        }
+    });
+
+    let stream_body = Body::from_stream(futures_util::stream::poll_fn(move |cx| rx.poll_recv(cx)));
+
+    Ok((
+        [
+            (header::CONTENT_TYPE, "text/event-stream; charset=utf-8"),
+            (header::CACHE_CONTROL, "no-cache"),
+        ],
+        stream_body,
+    )
+        .into_response())
 }
 
 /// Shared body of both bridge completion routes: authenticate, buffer the
@@ -1265,9 +2093,16 @@ async fn bridge_completion(
     touch_activity(&state);
 
     // llama-server ignores the `model` field, so the body goes through as-is.
-    proxy_to_llama(Method::POST, upstream_path, "", &headers, body_bytes)
-        .await
-        .map_err(AppError::into_openai)
+    proxy_to_llama(
+        state.llama_port,
+        Method::POST,
+        upstream_path,
+        "",
+        &headers,
+        body_bytes,
+    )
+    .await
+    .map_err(AppError::into_openai)
 }
 
 // ---------------------------------------------------------------------------
@@ -1276,11 +2111,13 @@ async fn bridge_completion(
 
 fn bridge_info(state: &RuntimeState, create_token: bool) -> Result<BridgeInfo, AppError> {
     let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
+    let token_locked = bridge_token_is_sealed_and_locked(state);
     Ok(BridgeInfo {
         enabled: prefs.bridge_enabled,
         ctx_tokens: prefs.bridge_ctx_tokens,
         base_url: format!("http://127.0.0.1:{}/v1", state.port),
         token: bridge_token(state, create_token)?,
+        token_locked,
         models: bridge_model_ids(state),
         min_ctx_tokens: bridge::MIN_BRIDGE_CTX_TOKENS,
     })
@@ -1531,6 +2368,55 @@ struct RuntimeStatus {
     llama_port: u16,
     idle_timeout_secs: u64,
     last_activity_epoch_secs: u64,
+    drive_speed: DriveSpeedReport,
+    gpu_backend: GpuBackend,
+    vault_enabled: bool,
+    vault_unlocked: bool,
+    knowledge_pack_count: usize,
+    active_model_vision: bool,
+    kv_cache_type: KvCacheType,
+    speculative_decoding: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct DiagnosticsResponse {
+    drive_speed: DriveSpeedReport,
+    gpu_backend: GpuBackend,
+    gpu_backend_label: String,
+}
+
+#[derive(Debug, Serialize)]
+struct VaultStatusResponse {
+    enabled: bool,
+    unlocked: bool,
+}
+
+#[derive(Debug, Serialize)]
+struct VaultEnableResponse {
+    enabled: bool,
+    unlocked: bool,
+    migrated_chats: usize,
+}
+
+#[derive(Debug, Deserialize)]
+struct VaultPassphraseRequest {
+    passphrase: String,
+}
+
+#[derive(Debug, Deserialize)]
+struct SessionFileUpload {
+    name: String,
+    #[serde(default)]
+    content_text: Option<String>,
+    #[serde(default)]
+    content_base64: Option<String>,
+}
+
+#[derive(Debug, Deserialize)]
+struct KnowledgeSearchRequest {
+    query: String,
+    #[serde(default)]
+    limit: Option<usize>,
 }
 
 #[derive(Debug, Deserialize)]
@@ -1558,6 +2444,8 @@ struct BridgeInfo {
     /// `None` until the bridge has been enabled at least once — reading the
     /// panel must not mint a token.
     token: Option<String>,
+    /// True when a legacy sealed `bridge-token` is on disk and the vault is locked.
+    token_locked: bool,
     models: Vec<String>,
     min_ctx_tokens: u32,
 }
@@ -1568,6 +2456,8 @@ struct OpenAiModel {
     object: &'static str,
     created: u64,
     owned_by: &'static str,
+    #[serde(skip_serializing_if = "Option::is_none")]
+    active: Option<bool>,
 }
 
 #[derive(Debug, Serialize)]
@@ -1604,6 +2494,26 @@ mod tests {
         // Prefix tricks must not match.
         assert!(!origin_allowed(
             Some("http://127.0.0.1:8765.evil.com"),
+            8765
+        ));
+    }
+
+    #[test]
+    fn extension_origins_are_validated_strictly() {
+        assert!(extension_origin_allowed(Some(
+            "chrome-extension://abcdefghijklmnopabcdefghijklmnop"
+        )));
+        assert!(extension_origin_allowed(Some(
+            "moz-extension://12345678-1234-4321-8765-123456789abc"
+        )));
+        assert!(!extension_origin_allowed(Some("https://evil.example")));
+        assert!(!extension_origin_allowed(Some("chrome-extension://")));
+        assert!(!extension_origin_allowed(Some(
+            "chrome-extension://abc/path"
+        )));
+        // Extension origins must NOT pass the general /api/* origin_allowed check.
+        assert!(!origin_allowed(
+            Some("chrome-extension://abcdefghijklmnopabcdefghijklmnop"),
             8765
         ));
     }

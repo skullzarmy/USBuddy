@@ -70,7 +70,11 @@ export function BridgePanel() {
     const ctxTokens = draftCtx ?? bridge.ctx_tokens;
     const cfg: BridgeConfig = {
         baseUrl: bridge.base_url,
-        token: bridge.token ?? "<enable the bridge to generate a token>",
+        token:
+            bridge.token ??
+            (bridge.token_locked
+                ? "<unlock your vault in the header to view token>"
+                : "<enable the bridge to generate a token>"),
         // Prefer whatever the user has selected in the sidebar; fall back to
         // the first model the drive can serve.
         model: model?.id ?? bridge.models[0] ?? "<no model on this drive>",
@@ -135,8 +139,20 @@ export function BridgePanel() {
                                         ? revealed
                                             ? bridge.token
                                             : maskToken(bridge.token)
-                                        : "Enable the bridge to generate a token"}
+                                        : bridge.token_locked
+                                          ? "Vault is locked — click Unlock vault in the header (or Rotate to mint a fresh key)"
+                                          : "Enable the bridge to generate a token"}
                                 </code>
+                                {!bridge.token && bridge.token_locked && (
+                                    <Button
+                                        variant="outline"
+                                        size="sm"
+                                        onClick={() => void onRotate()}
+                                        title="Mint a fresh unsealed bridge token"
+                                    >
+                                        <RefreshCw className="h-3.5 w-3.5" /> Rotate
+                                    </Button>
+                                )}
                                 {bridge.token && (
                                     <>
                                         <Button

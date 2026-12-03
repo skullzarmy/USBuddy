@@ -55,6 +55,11 @@ enum Commands {
         #[command(subcommand)]
         command: ModelCommand,
     },
+    /// Curated one-click stick model bundles (16 GB Pocket, 64 GB Coder, Field Kit).
+    Preset {
+        #[command(subcommand)]
+        command: PresetCommand,
+    },
     Update {
         #[command(subcommand)]
         command: UpdateCommand,
@@ -218,6 +223,14 @@ enum ScopeArg {
     None,
 }
 
+#[derive(Debug, Subcommand)]
+enum PresetCommand {
+    /// List curated stick presets derived from the drive's catalog.
+    List { drive: PathBuf },
+    /// Download all models belonging to a preset onto the drive.
+    Apply { drive: PathBuf, preset_id: String },
+}
+
 impl From<ScopeArg> for LicenseScope {
     fn from(value: ScopeArg) -> Self {
         match value {
@@ -356,10 +369,20 @@ fn main() -> anyhow::Result<()> {
                 );
                 let sha = download_verified(download_url, &dest, Some(&entry.sha256))
                     .context("model download failed")?;
+                let mut mmproj_sha: Option<String> = None;
+                if let Some(mm) = &entry.mmproj {
+                    let mm_dest = layout.models_dir().join(&mm.file_name);
+                    eprintln!("Downloading vision projector {} …", mm.file_name);
+                    mmproj_sha = Some(
+                        download_verified(&mm.source.url, &mm_dest, Some(&mm.sha256))
+                            .context("vision projector download failed")?,
+                    );
+                }
                 print_json(&serde_json::json!({
                     "model_id": entry.id,
                     "file": dest.display().to_string(),
                     "sha256": sha,
+                    "mmproj_sha256": mmproj_sha,
                 }))?;
             }
             ModelCommand::Remove { drive, model_id } => {
@@ -383,6 +406,66 @@ fn main() -> anyhow::Result<()> {
                 } else {
                     anyhow::bail!("Model file not found: {}", target.display());
                 }
+            }
+        },
+
+        Commands::Preset { command } => match command {
+            PresetCommand::List { drive } => {
+                let layout = DriveLayout::new(&drive);
+                let catalog_path = layout.catalog_path();
+                if !catalog_path.exists() {
+                    anyhow::bail!(
+                        "No catalog found at {}. Run `catalog refresh` first.",
+                        catalog_path.display()
+                    );
+                }
+                let catalog = load_catalog(&catalog_path)?;
+                print_json(&catalog.stick_presets())?;
+            }
+            PresetCommand::Apply { drive, preset_id } => {
+                let layout = DriveLayout::new(&drive);
+                let catalog_path = layout.catalog_path();
+                if !catalog_path.exists() {
+                    anyhow::bail!(
+                        "No catalog found at {}. Run `catalog refresh` first.",
+                        catalog_path.display()
+                    );
+                }
+                let catalog = load_catalog(&catalog_path)?;
+                let preset = catalog
+                    .stick_presets()
+                    .into_iter()
+                    .find(|p| p.id == preset_id)
+                    .ok_or_else(|| anyhow::anyhow!("unknown preset '{preset_id}'"))?;
+
+                let mut installed = Vec::new();
+                for model_id in &preset.model_ids {
+                    let Some(entry) = catalog.models.iter().find(|m| m.id == *model_id) else {
+                        continue;
+                    };
+                    let dest = layout.models_dir().join(&entry.file_name);
+                    if !dest.exists() {
+                        eprintln!(
+                            "Downloading {} ({:.1} GiB) …",
+                            entry.display_name,
+                            entry.size_bytes as f64 / (1024.0 * 1024.0 * 1024.0)
+                        );
+                        download_verified(&entry.source.url, &dest, Some(&entry.sha256))
+                            .context("preset model download failed")?;
+                    }
+                    if let Some(mm) = &entry.mmproj {
+                        let mm_dest = layout.models_dir().join(&mm.file_name);
+                        if !mm_dest.exists() {
+                            download_verified(&mm.source.url, &mm_dest, Some(&mm.sha256))
+                                .context("preset vision projector download failed")?;
+                        }
+                    }
+                    installed.push(entry.id.clone());
+                }
+                print_json(&serde_json::json!({
+                    "preset": preset.id,
+                    "models": installed,
+                }))?;
             }
         },
 

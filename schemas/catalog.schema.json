@@ -43,7 +43,19 @@
         "profile": { "type": "string" },
         "license": { "$ref": "#/$defs/license" },
         "source": { "$ref": "#/$defs/source" },
-        "auth": { "$ref": "#/$defs/auth" }
+        "auth": { "$ref": "#/$defs/auth" },
+        "mmproj": { "$ref": "#/$defs/mmproj" },
+        "draft_model_id": { "type": "string" }
+      }
+    },
+    "mmproj": {
+      "type": "object",
+      "required": ["file_name", "sha256", "size_bytes", "source"],
+      "properties": {
+        "file_name": { "type": "string" },
+        "sha256": { "type": "string", "minLength": 64, "maxLength": 64 },
+        "size_bytes": { "type": "integer", "minimum": 1 },
+        "source": { "$ref": "#/$defs/source" }
       }
     },
     "license": {

@@ -67,18 +67,43 @@ export const EDITOR_TARGETS: EditorTarget[] = [
     },
     {
         id: "vscode",
-        tokenInSnippet: false,
+        tokenInSnippet: true,
         label: "VS Code (Copilot Chat)",
-        where: "Chat model picker → Manage Models",
-        language: null,
+        where: "chatLanguageModels.json",
+        language: "json",
         steps: [
-            "Open the model picker in the Chat view, choose Manage Models.",
-            'Pick the "OpenAI Compatible" provider (Add Models → Custom Endpoint).',
-            "Enter the endpoint above as the base URL and the token as the API key.",
-            "Select the model, then pick USBuddy in the chat model dropdown.",
-            "On stable VS Code this provider may not be present yet — Continue or Cline work today.",
+            'Run "Chat: Manage Language Models" from the Command Palette.',
+            "Add Models → Custom Endpoint → API type: Chat Completions.",
+            "VS Code opens chatLanguageModels.json — paste this in.",
+            "Pick USBuddy in the chat model dropdown.",
         ],
-        snippet: null,
+        // `url` is the full chat-completions path, not the base URL — VS Code
+        // does not append it. maxInputTokens tracks the bridge's context
+        // setting; leaving it higher lets VS Code overrun the loaded model.
+        snippet: (c) =>
+            JSON.stringify(
+                [
+                    {
+                        name: "USBuddy",
+                        vendor: "customendpoint",
+                        apiKey: c.token,
+                        apiType: "chat-completions",
+                        models: [
+                            {
+                                id: c.model,
+                                name: `USBuddy ${c.model}`,
+                                url: `${c.baseUrl}/chat/completions`,
+                                toolCalling: true,
+                                vision: false,
+                                maxInputTokens: c.ctxTokens,
+                                maxOutputTokens: 4096,
+                            },
+                        ],
+                    },
+                ],
+                null,
+                2,
+            ),
     },
     {
         id: "zed",
@@ -111,6 +136,28 @@ export const EDITOR_TARGETS: EditorTarget[] = [
                 null,
                 2,
             ),
+    },
+    {
+        id: "claude-code",
+        tokenInSnippet: true,
+        label: "Claude Code",
+        where: "Your shell (Anthropic /v1/messages)",
+        language: "bash",
+        steps: [
+            "USBuddy's bridge also speaks Anthropic's /v1/messages API.",
+            "Export these env vars and run `claude` — prompts stay 100% local on the stick.",
+        ],
+        snippet: (c) => {
+            const origin = c.baseUrl.replace(/\/v1\/?$/, "");
+            return [
+                `# Serves Anthropic Messages API at ${c.baseUrl}/messages`,
+                `export ANTHROPIC_BASE_URL=${origin}`,
+                `export ANTHROPIC_API_KEY=${c.token}`,
+                `export ANTHROPIC_MODEL=${c.model}`,
+                "",
+                "claude",
+            ].join("\n");
+        },
     },
     {
         id: "shell",

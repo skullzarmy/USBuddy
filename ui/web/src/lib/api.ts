@@ -32,6 +32,39 @@ export interface Advisory {
     summary: string;
 }
 
+export type KvCacheType = "f16" | "q8_0" | "q4_0";
+
+export type GpuBackend = "metal" | "cuda" | "vulkan" | "rocm" | "cpu" | "unknown";
+
+export interface DriveSpeedReport {
+    mb_per_sec: number | null;
+    bytes_sampled: number;
+    tier: "usb2_slow" | "usb3_standard" | "fast_ssd" | "unknown";
+    warning?: string | null;
+}
+
+export interface PromptPreset {
+    id: string;
+    name: string;
+    description: string;
+    system_prompt: string;
+    builtin: boolean;
+}
+
+export interface SessionDocSummary {
+    id: string;
+    name: string;
+    bytes: number;
+    chunk_count: number;
+    estimated_tokens: number;
+}
+
+export interface VaultStatus {
+    enabled: boolean;
+    unlocked: boolean;
+    migrated_chats?: number;
+}
+
 export interface RuntimeStatus {
     message: string;
     version: string;
@@ -47,12 +80,22 @@ export interface RuntimeStatus {
     llama_port: number;
     idle_timeout_secs: number;
     last_activity_epoch_secs: number;
+    drive_speed?: DriveSpeedReport;
+    gpu_backend?: GpuBackend;
+    vault_enabled?: boolean;
+    vault_unlocked?: boolean;
+    knowledge_pack_count?: number;
+    active_model_vision?: boolean;
+    kv_cache_type?: KvCacheType;
+    speculative_decoding?: boolean;
 }
 
 export interface RuntimePrefs {
     save_chats: boolean;
     bridge_enabled: boolean;
     bridge_ctx_tokens: number;
+    kv_cache_type: KvCacheType;
+    speculative_decoding: boolean;
 }
 
 /// State of the OpenAI-compatible editor bridge. `token` is null until the
@@ -62,6 +105,7 @@ export interface BridgeInfo {
     ctx_tokens: number;
     base_url: string;
     token: string | null;
+    token_locked?: boolean;
     models: string[];
     min_ctx_tokens: number;
 }
@@ -97,7 +141,13 @@ export async function fetchStatus(): Promise<RuntimeStatus> {
     return r.json();
 }
 
-const PREFS_FALLBACK: RuntimePrefs = { save_chats: false, bridge_enabled: false, bridge_ctx_tokens: 16384 };
+const PREFS_FALLBACK: RuntimePrefs = {
+    save_chats: false,
+    bridge_enabled: false,
+    bridge_ctx_tokens: 16384,
+    kv_cache_type: "f16",
+    speculative_decoding: false,
+};
 
 export async function fetchPrefs(): Promise<RuntimePrefs> {
     try {
@@ -153,6 +203,90 @@ export async function rotateBridgeToken(): Promise<BridgeInfo | null> {
     } catch {
         return null;
     }
+}
+
+export async function fetchPrompts(): Promise<PromptPreset[]> {
+    try {
+        const r = await fetch("/api/prompts");
+        if (!r.ok) return [];
+        return await r.json();
+    } catch {
+        return [];
+    }
+}
+
+export async function fetchVault(): Promise<VaultStatus> {
+    try {
+        const r = await fetch("/api/vault");
+        if (!r.ok) return { enabled: false, unlocked: false };
+        return await r.json();
+    } catch {
+        return { enabled: false, unlocked: false };
+    }
+}
+
+export async function enableVaultApi(passphrase: string): Promise<VaultStatus> {
+    const r = await fetch("/api/vault/enable", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ passphrase }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(formatApiError(data, r.statusText));
+    return data;
+}
+
+export async function unlockVaultApi(passphrase: string): Promise<VaultStatus> {
+    const r = await fetch("/api/vault/unlock", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ passphrase }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(formatApiError(data, r.statusText));
+    return data;
+}
+
+export async function lockVaultApi(): Promise<VaultStatus> {
+    const r = await fetch("/api/vault/lock", { method: "POST" });
+    if (!r.ok) return { enabled: true, unlocked: false };
+    return r.json();
+}
+
+export async function fetchSessionFiles(): Promise<SessionDocSummary[]> {
+    try {
+        const r = await fetch("/api/session/files");
+        if (!r.ok) return [];
+        return await r.json();
+    } catch {
+        return [];
+    }
+}
+
+export async function uploadSessionFileApi(file: File): Promise<SessionDocSummary> {
+    const buf = await file.arrayBuffer();
+    const bytes = new Uint8Array(buf);
+    let bin = "";
+    for (let i = 0; i < bytes.length; i += 0x8000) {
+        bin += String.fromCharCode(...bytes.subarray(i, i + 0x8000));
+    }
+    const content_base64 = btoa(bin);
+    const r = await fetch("/api/session/files", {
+        method: "POST",
+        headers: { "content-type": "application/json" },
+        body: JSON.stringify({ name: file.name, content_base64 }),
+    });
+    const data = await r.json().catch(() => ({}));
+    if (!r.ok) throw new Error(formatApiError(data, r.statusText));
+    return data;
+}
+
+export async function deleteSessionFileApi(id: string): Promise<void> {
+    await fetch(`/api/session/files/${encodeURIComponent(id)}`, { method: "DELETE" });
+}
+
+export async function clearSessionFilesApi(): Promise<void> {
+    await fetch("/api/session/files", { method: "DELETE" });
 }
 
 export async function fetchChats(): Promise<ChatSummary[]> {
@@ -248,10 +382,15 @@ export async function streamChatCompletion(
     messages: ChatMessage[],
     signal: AbortSignal,
     onDelta: (accumulated: string) => void,
+    options?: { useKnowledge?: boolean; onTokPerSec?: (tps: number) => void },
 ): Promise<string> {
+    const headers: Record<string, string> = { "content-type": "application/json" };
+    if (options?.useKnowledge) {
+        headers["x-usbuddy-knowledge"] = "1";
+    }
     const r = await fetch("/api/chat/completions", {
         method: "POST",
-        headers: { "content-type": "application/json" },
+        headers,
         body: JSON.stringify({ model, messages, stream: true }),
         signal,
     });
@@ -263,6 +402,8 @@ export async function streamChatCompletion(
     const decoder = new TextDecoder();
     let buf = "";
     let accum = "";
+    let chunks = 0;
+    let firstTokenAt = 0;
     for (;;) {
         const { done, value } = await reader.read();
         if (done) break;
@@ -286,8 +427,14 @@ export async function streamChatCompletion(
             }
             const delta = o.choices?.[0]?.delta?.content;
             if (delta) {
+                if (!firstTokenAt) firstTokenAt = performance.now();
+                chunks += 1;
                 accum += delta;
                 onDelta(accum);
+                const elapsedSec = (performance.now() - firstTokenAt) / 1000;
+                if (options?.onTokPerSec && elapsedSec > 0.25) {
+                    options.onTokPerSec(Math.round((chunks / elapsedSec) * 10) / 10);
+                }
             }
         }
     }

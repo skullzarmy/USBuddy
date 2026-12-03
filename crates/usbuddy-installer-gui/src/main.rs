@@ -647,6 +647,15 @@ impl App {
             self.log("[error] pick a drive first");
             return;
         };
+        // If the drive is already initialised, never clobber current.json with
+        // an empty version directory — perform a safe shadow-tree runtime update
+        // (cloning existing engines, copying the new runtime, and keeping the
+        // previous version for rollback).
+        if layout.is_initialized() {
+            self.action_install_runtime_host();
+            self.refresh_engine_status();
+            return;
+        }
         let version = self.init_version.trim().to_string();
         if Version::parse(&version).is_err() {
             self.log(format!("[error] init: '{version}' is not valid semver"));
@@ -655,6 +664,7 @@ impl App {
         match layout.initialize_structure(&version) {
             Ok(()) => {
                 self.log(format!("✓ Drive initialised at version {version}"));
+                self.action_install_runtime_host();
                 self.refresh_engine_status();
             }
             Err(error) => self.log(format!("[error] init: {error}")),
@@ -780,6 +790,40 @@ impl App {
         };
         self.log(format!("➕ queued: {}", item.label));
         self.queue.push(item);
+
+        // If the catalog entry declares a vision projector (`mmproj`) sidecar,
+        // enqueue it too so vision works out of the box without manual copies.
+        if let Some(mm) = &entry.mmproj {
+            let mm_dest = layout.models_dir().join(&mm.file_name);
+            let mm_queued = self.queue.snapshot().into_iter().any(|i| {
+                i.file_name == mm.file_name
+                    && matches!(i.status, QueueStatus::Pending | QueueStatus::Running)
+            });
+            if !mm_dest.exists() && !mm_queued {
+                let mm_id = self.next_queue_id;
+                self.next_queue_id += 1;
+                let mm_item = QueueItem {
+                    id: mm_id,
+                    label: format!(
+                        "{} vision projector ({:.0} MiB)",
+                        entry.display_name,
+                        mm.size_bytes as f64 / (1024.0 * 1024.0)
+                    ),
+                    file_name: mm.file_name.clone(),
+                    url: mm.source.url.clone(),
+                    expected_sha256: mm.sha256.clone(),
+                    dest: mm_dest,
+                    bytes_total: Some(mm.size_bytes),
+                    bytes_done: 0,
+                    status: QueueStatus::Pending,
+                    started: None,
+                    finished: None,
+                    cancel: Arc::new(AtomicBool::new(false)),
+                };
+                self.log(format!("➕ queued: {}", mm_item.label));
+                self.queue.push(mm_item);
+            }
+        }
     }
 
     fn action_cancel_queue_item(&mut self, id: u64) {
@@ -1130,7 +1174,7 @@ impl App {
                                 .color(egui::Color32::from_rgb(0x2d, 0xa3, 0xf6)),
                         );
                         ui.label(
-                            egui::RichText::new("offline · portable")
+                            egui::RichText::new("ride or die · no narcs")
                                 .size(10.0)
                                 .color(egui::Color32::from_rgb(0x6b, 0x77, 0x85)),
                         );
@@ -2006,18 +2050,38 @@ impl App {
                 ui.label(status_text);
             });
 
+            let initialized = self.layout().is_some_and(|l| l.is_initialized());
+            let active_ver = self
+                .layout()
+                .and_then(|l| l.read_current().ok())
+                .map(|c| c.active);
+            let target_ver = compiled_version();
+            let (init_label, init_tip) = if initialized {
+                if active_ver.as_deref() != Some(target_ver) {
+                    (
+                        format!("Update drive to {target_ver}"),
+                        "Stages the new runtime version, clones existing engines, updates launchers, and atomically flips current.json (previous version kept for rollback).",
+                    )
+                } else {
+                    (
+                        format!("Refresh runtime ({target_ver})"),
+                        "Re-copies the local runtime binary and launcher scripts into the active version tree.",
+                    )
+                }
+            } else {
+                (
+                    "Initialise drive".to_string(),
+                    "Creates the shadow-tree layout, current.json, models/, .usbuddy/, and installs the local runtime.",
+                )
+            };
+
             ui.add_space(4.0);
             ui.horizontal(|ui| {
-                ui.label("Init version:");
-                ui.add(egui::TextEdit::singleline(&mut self.init_version).desired_width(80.0));
-                if ui
-                    .button("Initialise drive")
-                    .on_hover_text(
-                        "Creates the shadow-tree layout, current.json, models/, .usbuddy/ — \
-                     non-destructive to existing files outside this scope.",
-                    )
-                    .clicked()
-                {
+                if !initialized {
+                    ui.label("Init version:");
+                    ui.add(egui::TextEdit::singleline(&mut self.init_version).desired_width(80.0));
+                }
+                if ui.button(init_label).on_hover_text(init_tip).clicked() {
                     self.action_init();
                 }
                 ui.separator();
@@ -2107,9 +2171,54 @@ impl App {
                 .collect();
 
             let mut to_download: Option<ModelEntry> = None;
+            let mut to_download_preset: Vec<ModelEntry> = Vec::new();
             let mut to_remove: Option<String> = None;
             let mut to_cancel_queue: Option<u64> = None;
             let memory = self.memory;
+
+            // Quick one-click stick presets derived from the active catalog.
+            let presets = catalog.stick_presets();
+            if !presets.is_empty() {
+                ui.horizontal_wrapped(|ui| {
+                    ui.label(egui::RichText::new("Stick presets:").strong());
+                    for preset in &presets {
+                        let missing: Vec<ModelEntry> = preset
+                            .model_ids
+                            .iter()
+                            .filter_map(|id| catalog.models.iter().find(|m| m.id == *id))
+                            .filter(|m| {
+                                !installed_files.contains(&m.file_name)
+                                    && !queued_items.iter().any(|q| q.file_name == m.file_name)
+                            })
+                            .cloned()
+                            .collect();
+                        let label = if missing.is_empty() {
+                            format!("{} ✓", preset.name)
+                        } else {
+                            format!(
+                                "{} ({:.1} GiB)",
+                                preset.name,
+                                preset.total_size_bytes as f64 / 1_073_741_824.0
+                            )
+                        };
+                        let resp = ui
+                            .add_enabled(
+                                !missing.is_empty() && !self.drive.trim().is_empty(),
+                                egui::Button::new(label),
+                            )
+                            .on_hover_text(format!(
+                                "{}\nModels: {}\nRecommended drive: {} GB+ (USB 3.2 Gen 2 / NVMe recommended)",
+                                preset.description,
+                                preset.model_ids.join(", "),
+                                preset.recommended_drive_gb
+                            ));
+                        if resp.clicked() {
+                            to_download_preset = missing;
+                        }
+                    }
+                });
+                ui.add_space(6.0);
+            }
 
             egui::Grid::new("models-grid")
                 .num_columns(5)
@@ -2209,6 +2318,9 @@ impl App {
                 });
 
             if let Some(entry) = to_download {
+                self.action_download(entry);
+            }
+            for entry in to_download_preset {
                 self.action_download(entry);
             }
             if let Some(file_name) = to_remove {

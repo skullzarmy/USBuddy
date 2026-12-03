@@ -1,5 +1,42 @@
-use serde::Serialize;
+use serde::{Deserialize, Serialize};
 use sysinfo::System;
+
+/// KV-cache precision passed to `llama-server` (`-ctk` / `-ctv`).
+/// Quantizing KV cache cuts context memory roughly in half (`q8_0`) or to a
+/// quarter (`q4_0`), letting 16 GB hosts run 16k–32k coding contexts safely
+/// without relaxing the anti-swap Red band gate.
+#[derive(Debug, Clone, Copy, Default, Serialize, Deserialize, PartialEq, Eq)]
+#[serde(rename_all = "snake_case")]
+pub enum KvCacheType {
+    #[default]
+    F16,
+    Q8_0,
+    Q4_0,
+}
+
+impl KvCacheType {
+    /// Multiplier applied to F16 `kv_bytes_per_token`.
+    pub fn memory_scale(self) -> f64 {
+        match self {
+            Self::F16 => 1.0,
+            Self::Q8_0 => 0.55,
+            Self::Q4_0 => 0.30,
+        }
+    }
+
+    pub fn scaled_kv_bytes_per_token(self, f16_bytes_per_token: u64) -> u64 {
+        ((f16_bytes_per_token as f64) * self.memory_scale()).ceil() as u64
+    }
+
+    /// CLI arguments to pass to `llama-server` when non-default.
+    pub fn llama_server_args(self) -> &'static [&'static str] {
+        match self {
+            Self::F16 => &[],
+            Self::Q8_0 => &["--flash-attn", "on", "-ctk", "q8_0", "-ctv", "q8_0"],
+            Self::Q4_0 => &["--flash-attn", "on", "-ctk", "q4_0", "-ctv", "q4_0"],
+        }
+    }
+}
 
 /// Estimated KV-cache memory cost per context token, in bytes.
 /// Derived from llama.cpp defaults: 128 KiB per token at full precision.
@@ -58,6 +95,39 @@ pub fn assess_fit(snapshot: MemorySnapshot, input: RamEstimateInput) -> RamDecis
         .model_bytes
         .saturating_add(u64::from(input.context_tokens) * input.kv_bytes_per_token)
         .saturating_add(input.runtime_overhead_bytes);
+    let remaining_bytes = snapshot.available_bytes as i64 - required_bytes as i64;
+    let margin_ratio = if required_bytes == 0 {
+        1.0
+    } else {
+        remaining_bytes.max(0) as f64 / required_bytes as f64
+    };
+    let host_headroom_bytes = remaining_bytes;
+    let band = if remaining_bytes < 0 || host_headroom_bytes < RED_BAND_HEADROOM_BYTES {
+        FitBand::Red
+    } else if margin_ratio < 0.2 || host_headroom_bytes < YELLOW_BAND_HEADROOM_BYTES {
+        FitBand::Yellow
+    } else {
+        FitBand::Green
+    };
+
+    RamDecision {
+        band,
+        required_bytes,
+        remaining_bytes,
+        host_headroom_bytes,
+        margin_ratio,
+    }
+}
+
+/// Evaluates whether multiple resident models (for example, a main chat model
+/// paired with a speculative-decoding draft model or a FIM autocomplete slot)
+/// fit simultaneously without risking swap-to-disk leaks.
+pub fn assess_combined_fit(snapshot: MemorySnapshot, inputs: &[RamEstimateInput]) -> RamDecision {
+    let required_bytes = inputs.iter().fold(0u64, |acc, input| {
+        acc.saturating_add(input.model_bytes)
+            .saturating_add(u64::from(input.context_tokens) * input.kv_bytes_per_token)
+            .saturating_add(input.runtime_overhead_bytes)
+    });
     let remaining_bytes = snapshot.available_bytes as i64 - required_bytes as i64;
     let margin_ratio = if required_bytes == 0 {
         1.0

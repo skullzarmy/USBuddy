@@ -59,6 +59,8 @@ enum MenuAction {
     InitDrive,
     RefreshCatalog,
     ListCatalogModels,
+    ListStickPresets,
+    ApplyStickPreset,
     DiscoverDropIns,
     DownloadModel,
     RemoveModel,
@@ -75,6 +77,8 @@ impl MenuAction {
             MenuAction::InitDrive => "Initialise drive layout…",
             MenuAction::RefreshCatalog => "Refresh catalog from URL…",
             MenuAction::ListCatalogModels => "List catalog models",
+            MenuAction::ListStickPresets => "List stick presets",
+            MenuAction::ApplyStickPreset => "Apply stick preset…",
             MenuAction::DiscoverDropIns => "Discover drop-in models",
             MenuAction::DownloadModel => "Download catalog model…",
             MenuAction::RemoveModel => "Remove installed model…",
@@ -91,6 +95,8 @@ impl MenuAction {
             MenuAction::InitDrive,
             MenuAction::RefreshCatalog,
             MenuAction::ListCatalogModels,
+            MenuAction::ListStickPresets,
+            MenuAction::ApplyStickPreset,
             MenuAction::DiscoverDropIns,
             MenuAction::DownloadModel,
             MenuAction::RemoveModel,
@@ -111,6 +117,7 @@ enum PendingPrompt {
     DownloadModelId,
     DownloadModelUrl { model_id: String },
     RemoveModelId,
+    ApplyPresetId,
     LicenseScope,
 }
 
@@ -203,6 +210,14 @@ impl App {
                 ));
             }
             MenuAction::ListCatalogModels => self.run_list_catalog(),
+            MenuAction::ListStickPresets => self.run_list_presets(),
+            MenuAction::ApplyStickPreset => {
+                self.prompt = Some((
+                    PendingPrompt::ApplyPresetId,
+                    "Preset id (pocket-16gb | coder-64gb | field-64gb):".into(),
+                    "pocket-16gb".into(),
+                ));
+            }
             MenuAction::DiscoverDropIns => self.run_discover_drop_ins(),
             MenuAction::DownloadModel => {
                 self.prompt = Some((
@@ -254,6 +269,7 @@ impl App {
                 self.run_download_model(model_id, url_override);
             }
             PendingPrompt::RemoveModelId => self.run_remove_model(input),
+            PendingPrompt::ApplyPresetId => self.run_apply_preset(input),
             PendingPrompt::LicenseScope => self.run_set_license_scope(input),
         }
     }
@@ -324,6 +340,60 @@ impl App {
                 }
             }
             Err(error) => self.log_err("catalog download", error),
+        }
+    }
+
+    fn run_list_presets(&mut self) {
+        let layout = self.layout();
+        let path = layout.catalog_path();
+        if !path.exists() {
+            self.log("(no catalog on drive — run Refresh first)".into());
+            return;
+        }
+        match load_catalog(&path) {
+            Ok(catalog) => {
+                let presets = catalog.stick_presets();
+                self.log(format!("Stick presets ({}):", presets.len()));
+                for p in presets {
+                    self.log(format!(
+                        "  • {} — {} ({:.1} GiB, {} GB+ drive): {}",
+                        p.id,
+                        p.name,
+                        p.total_size_bytes as f64 / 1_073_741_824.0,
+                        p.recommended_drive_gb,
+                        p.model_ids.join(", ")
+                    ));
+                }
+            }
+            Err(error) => self.log_err("catalog load", error),
+        }
+    }
+
+    fn run_apply_preset(&mut self, preset_id: String) {
+        let preset_id = preset_id.trim().to_string();
+        let layout = self.layout();
+        let path = layout.catalog_path();
+        if !path.exists() {
+            self.log("(no catalog on drive — run Refresh first)".into());
+            return;
+        }
+        let catalog = match load_catalog(&path) {
+            Ok(c) => c,
+            Err(e) => {
+                self.log_err("catalog load", e);
+                return;
+            }
+        };
+        let Some(preset) = catalog
+            .stick_presets()
+            .into_iter()
+            .find(|p| p.id == preset_id)
+        else {
+            self.log_err("preset", format!("unknown preset '{preset_id}'"));
+            return;
+        };
+        for model_id in preset.model_ids {
+            self.run_download_model(model_id, None);
         }
     }
 
@@ -422,7 +492,21 @@ impl App {
             entry.size_bytes as f64 / 1_073_741_824.0
         ));
         match download_verified(&url, &dest, Some(&entry.sha256)) {
-            Ok(sha) => self.log(format!("✓ Saved {} (sha256={sha})", dest.display())),
+            Ok(sha) => {
+                self.log(format!("✓ Saved {} (sha256={sha})", dest.display()));
+                if let Some(mm) = &entry.mmproj {
+                    let mm_dest = layout.models_dir().join(&mm.file_name);
+                    if !mm_dest.exists() {
+                        self.log(format!("→ Downloading vision projector {} …", mm.file_name));
+                        match download_verified(&mm.source.url, &mm_dest, Some(&mm.sha256)) {
+                            Ok(mm_sha) => {
+                                self.log(format!("✓ Saved {} (sha256={mm_sha})", mm_dest.display()))
+                            }
+                            Err(error) => self.log_err("mmproj download", error),
+                        }
+                    }
+                }
+            }
             Err(error) => self.log_err("download", error),
         }
     }
