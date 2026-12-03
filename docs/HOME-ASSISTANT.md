@@ -97,8 +97,8 @@ usbuddy-installer-cli install-runtime /Volumes/USBUDDY --from-release --target l
 
 | Home Assistant Host | RAM | Recommended Models | Notes |
 | --- | --- | --- | --- |
-| **Raspberry Pi 4 / 5 (4 GB)** | 4 GB | Drop-in **1.5B–3B Q4** (e.g. `Qwen2.5-3B-Instruct-Q4_K_M.gguf`, `Llama-3.2-3B-Instruct-Q4_K_M.gguf`) | 7B models will be refused by the anti-swap RAM gate on 4 GB. |
-| **Raspberry Pi 5 (8 GB)** | 8 GB | **3B Q4** (snappy voice) or **7B Q4** with `kv_cache_type = "q8_0"` | Use a **USB 3.0 / USB-C NVMe** stick plugged into a blue USB 3.0 port. |
+| **Raspberry Pi 4 / 5 (4 GB)** | 4 GB | **Needle 3** (35 MB, no LLM needed!) or **Qwen 3.5 0.8B** (0.53 GB), **LFM 2.5 1.2B** (0.73 GB), **Qwen 3 1.7B** (1.11 GB), **Qwen 3.5 2B** (1.28 GB) | All 4 catalog models fit comfortably alongside HAOS + Whistle + Piper with `kv_cache_type = "q8_0"`. |
+| **Raspberry Pi 5 (8 GB)** | 8 GB | **Qwen 3.5 4B** (2.74 GB), **Phi-4 Mini 3.8B** (2.49 GB), or **Qwen 3.5 9B** (5.68 GB with `q8_0` KV) | Use a **USB 3.0 / USB-C NVMe** stick plugged into a blue USB 3.0 port. |
 | **Mini PC / Server (16 GB+)** | 16–32 GB | **Qwen 2.5 7B Instruct Q4** (great tool calling) | Fast prompt eval and reliable smart-home control. |
 | **LAN Mac / GPU Desktop** | 16–64 GB | **7B–32B** | Best voice latency (50+ tok/s) — HA on your Pi calls USBuddy over your local LAN. |
 
