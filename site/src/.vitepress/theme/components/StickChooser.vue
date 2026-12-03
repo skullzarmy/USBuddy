@@ -1,0 +1,369 @@
+<script setup lang="ts">
+import { ref, computed } from 'vue';
+import { withBase } from 'vitepress';
+
+interface StickProfile {
+  id: string;
+  label: string;
+  badge?: string;
+  headline: string;
+  hardware: string;
+  driveSize: string;
+  required: string[];
+  optional: string[];
+  launchCmd: string;
+  docPath: string;
+  docLabel: string;
+}
+
+const profiles: StickProfile[] = [
+  {
+    id: 'chat',
+    label: 'Chat on the Go',
+    headline: 'Private browser chat on any borrowed or air-gapped computer.',
+    hardware: '16 GB laptop (8 GB works with 4B models; Metal, CUDA, Vulkan, or CPU)',
+    driveSize: '16 GB+ exFAT USB 3.2 stick',
+    required: [
+      'llama.cpp engine + portable usbuddy-runtime binary',
+      'Primary chat LLM (Qwen 3.5 9B with vision, Gemma 4 12B, or Qwen 3.5 4B)',
+    ],
+    optional: [
+      'Whistle STT (16.9 MB) for local browser microphone dictation',
+      'Argon2id + XChaCha20 encrypted vault for saved chats',
+      'Offline Kiwix .zim knowledge packs (Wikipedia, WikiMed, DevDocs)',
+      'Any custom or uncensored .gguf dropped into models/',
+    ],
+    launchCmd: 'Double-click USBuddy.command (macOS), USBuddy.bat (Windows), or ./USBuddy.sh (Linux)',
+    docPath: '/docs/chat-on-the-go',
+    docLabel: 'Read the Chat on the Go guide',
+  },
+  {
+    id: 'ha',
+    label: 'Home Assistant',
+    badge: 'Experimental',
+    headline: 'Plug-and-play local Assist LLM, smart-home tool routing, and Wyoming voice.',
+    hardware: 'Raspberry Pi 4 (4 GB), Raspberry Pi 5 (8 GB), HA Green/Yellow, or Linux box',
+    driveSize: '16 GB+ exFAT stick (USB 3.0+ port recommended)',
+    required: [
+      'llama.cpp + usbuddy-runtime for linux-arm64 (or x64)',
+      'Hardware-matched LLM (Qwen 3.5 2B / LFM 2.5 1.2B on 4 GB Pi 4; Qwen 3.5 4B on 8 GB Pi 5)',
+    ],
+    optional: [
+      'Needle 3 fast-path tool router (34 MiB, ~30 ms CPU smart-home commands)',
+      'Wyoming STT on :10300 (Whistle 16 MiB with room/device keyword biasing, or Whisper / Moonshine)',
+      'Wyoming TTS on :10200 (Piper real-time voices on Pi 4, or Kokoro on Pi 5+)',
+      'System-1 decision models (Laya text or Liquid d1-omni camera/audio) via companion integration',
+    ],
+    launchCmd: './USBuddy-HA.sh   (or install the included HAOS add-on)',
+    docPath: '/docs/home-assistant',
+    docLabel: 'Read the Home Assistant guide',
+  },
+  {
+    id: 'editor',
+    label: 'Editor & Local MCP',
+    headline: 'Local coding assistant backend and zero-leak privacy tools for cloud agents.',
+    hardware: '16 to 32+ GB workstation (enable Q8_0 KV cache for 16k to 32k context)',
+    driveSize: '32 to 64 GB+ USB-C NVMe thumb drive',
+    required: [
+      'llama.cpp engine + usbuddy-runtime with Developer bridge toggled on',
+      'Coding model (Qwen 3 Coder 30B-A3B MoE, Devstral Small 2 24B, or Qwen 2.5 Coder 7B)',
+    ],
+    optional: [
+      'OpenAI /v1 and Anthropic /v1/messages bearer-token loopback endpoints on 127.0.0.1:8765',
+      'Stdio MCP server (summarize_locally, redact_locally, classify_locally) for Claude Code or Copilot',
+      'Unpacked Manifest V3 browser side panel extension (activeTab only)',
+    ],
+    launchCmd: 'usbuddy-runtime mcp --drive /Volumes/USBUDDY',
+    docPath: '/docs/editor-integration',
+    docLabel: 'Read the Editor & MCP guide',
+  },
+  {
+    id: 'mimir',
+    label: 'Mimir Meetings',
+    headline: 'Cloud-free dual-channel meeting capture and local action-item summaries.',
+    hardware: '8 to 16 GB+ laptop',
+    driveSize: '16 GB+ exFAT stick',
+    required: [
+      'llama.cpp engine + usbuddy-runtime with built-in Mimir Meeting Notes persona',
+      'Long-context summarizer (Qwen 3.5 9B, Gemma 4 12B, or Qwen 3.5 4B)',
+      'Local STT model (Whistle 16.9 MB or Whisper Small / Large-v3 Turbo)',
+    ],
+    optional: [
+      'Mimir CLI (`mimir start --tail`) for local dual-channel mic + system audio capture',
+      'On-drive encrypted vault to protect saved meeting summaries',
+    ],
+    launchCmd: 'mimir start --tail   # then drop transcript into USBuddy Chat',
+    docPath: '/docs/mimir-meetings',
+    docLabel: 'Read the Mimir Meetings guide',
+  },
+];
+
+const selectedId = ref<string>('chat');
+const active = computed(() => profiles.find((p) => p.id === selectedId.value) ?? profiles[0]);
+</script>
+
+<template>
+  <div class="chooser-wrap">
+    <div class="chooser-tabs" role="tablist" aria-label="Choose your USBuddy stick">
+      <button
+        v-for="p in profiles"
+        :key="p.id"
+        type="button"
+        role="tab"
+        :aria-selected="selectedId === p.id"
+        class="chooser-tab"
+        :class="{ active: selectedId === p.id }"
+        @click="selectedId = p.id"
+      >
+        <span>{{ p.label }}</span>
+        <span v-if="p.badge" class="usb-pill usb-pill-amber tab-badge">{{ p.badge }}</span>
+      </button>
+    </div>
+
+    <div class="chooser-panel" role="tabpanel">
+      <div class="panel-top">
+        <div class="panel-heading">
+          <h3>{{ active.label }}</h3>
+          <p class="panel-headline">{{ active.headline }}</p>
+        </div>
+        <a class="panel-link" :href="withBase(active.docPath)">{{ active.docLabel }} →</a>
+      </div>
+
+      <div class="meta-strip">
+        <div>
+          <span class="meta-key">Target hardware</span>
+          <span class="meta-val">{{ active.hardware }}</span>
+        </div>
+        <div>
+          <span class="meta-key">Recommended stick</span>
+          <span class="meta-val">{{ active.driveSize }}</span>
+        </div>
+      </div>
+
+      <div class="recipe-cols">
+        <div class="recipe-box">
+          <div class="recipe-head">
+            <span class="usb-pill usb-pill-blue">Required</span>
+            <span>Core parts</span>
+          </div>
+          <ul>
+            <li v-for="item in active.required" :key="item">{{ item }}</li>
+          </ul>
+        </div>
+        <div class="recipe-box">
+          <div class="recipe-head">
+            <span class="usb-pill usb-pill-muted">Optional</span>
+            <span>Add-ons you can toggle in Guided Mode</span>
+          </div>
+          <ul>
+            <li v-for="item in active.optional" :key="item">{{ item }}</li>
+          </ul>
+        </div>
+      </div>
+
+      <div class="launch-bar">
+        <span class="meta-key">Launch</span>
+        <code>{{ active.launchCmd }}</code>
+        <a
+          v-if="active.id === 'ha'"
+          class="ha-my-btn"
+          href="https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fskullzarmy%2FUSBuddy"
+          target="_blank"
+          rel="noopener"
+        >
+          <img
+            src="https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg"
+            alt="Add USBuddy Add-on Repository to Home Assistant"
+          />
+        </a>
+      </div>
+    </div>
+  </div>
+</template>
+
+<style scoped>
+.chooser-wrap {
+  margin-top: 12px;
+}
+
+.chooser-tabs {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
+  margin-bottom: 14px;
+}
+
+.chooser-tab {
+  display: inline-flex;
+  align-items: center;
+  gap: 8px;
+  padding: 9px 14px;
+  border-radius: 9px;
+  border: 1px solid var(--vp-c-border);
+  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-2);
+  font-size: 0.9rem;
+  font-weight: 600;
+  cursor: pointer;
+  transition: border-color 0.15s, background 0.15s, color 0.15s;
+}
+
+.chooser-tab:hover {
+  border-color: var(--vp-c-brand-1);
+  color: var(--vp-c-text-1);
+}
+
+.chooser-tab.active {
+  background: rgba(59, 130, 246, 0.14);
+  border-color: var(--vp-c-brand-1);
+  color: var(--vp-c-text-1);
+}
+
+.tab-badge {
+  font-size: 0.7rem;
+  padding: 1px 7px;
+}
+
+.chooser-panel {
+  background: var(--vp-c-bg-soft);
+  border: 1px solid var(--vp-c-border);
+  border-radius: 14px;
+  padding: 24px;
+}
+
+.panel-top {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: flex-start;
+  justify-content: space-between;
+  gap: 16px;
+  margin-bottom: 18px;
+}
+
+.panel-heading {
+  flex: 1 1 320px;
+  min-width: 0;
+}
+
+.panel-top h3 {
+  margin: 0 0 4px;
+  font-size: 1.2rem;
+  font-weight: 700;
+}
+
+.panel-headline {
+  margin: 0;
+  color: var(--vp-c-text-2);
+  font-size: 0.95rem;
+}
+
+.panel-link {
+  display: inline-flex;
+  align-items: center;
+  padding: 8px 14px;
+  border-radius: 8px;
+  background: var(--vp-c-brand-1);
+  color: #fff !important;
+  font-size: 0.87rem;
+  font-weight: 600;
+  text-decoration: none;
+  white-space: nowrap;
+}
+
+.panel-link:hover {
+  background: var(--vp-c-brand-3);
+}
+
+.meta-strip {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  gap: 12px;
+  padding: 12px 14px;
+  border-radius: 9px;
+  background: var(--vp-c-bg);
+  border: 1px solid var(--vp-c-border);
+  margin-bottom: 16px;
+}
+
+.meta-key {
+  display: block;
+  font-size: 0.74rem;
+  text-transform: uppercase;
+  letter-spacing: 0.04em;
+  color: var(--vp-c-text-3);
+  margin-bottom: 2px;
+}
+
+.meta-val {
+  font-size: 0.88rem;
+  color: var(--vp-c-text-1);
+}
+
+.recipe-cols {
+  display: grid;
+  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  gap: 14px;
+  margin-bottom: 16px;
+}
+
+.recipe-box {
+  background: var(--vp-c-bg);
+  border: 1px solid var(--vp-c-border);
+  border-radius: 10px;
+  padding: 14px 16px;
+}
+
+.recipe-head {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-size: 0.86rem;
+  font-weight: 600;
+  margin-bottom: 10px;
+}
+
+.recipe-box ul {
+  margin: 0;
+  padding-left: 18px;
+  color: var(--vp-c-text-2);
+  font-size: 0.88rem;
+  line-height: 1.55;
+}
+
+.recipe-box li + li {
+  margin-top: 5px;
+}
+
+.launch-bar {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 10px;
+  padding: 10px 14px;
+  border-radius: 9px;
+  background: var(--vp-c-bg);
+  border: 1px solid var(--vp-c-border);
+}
+
+.launch-bar .meta-key {
+  margin-bottom: 0;
+}
+
+.launch-bar code {
+  font-size: 0.85rem;
+  color: var(--vp-c-brand-2);
+  background: transparent;
+  padding: 0;
+}
+
+.ha-my-btn {
+  margin-left: auto;
+  display: inline-flex;
+  align-items: center;
+}
+
+.ha-my-btn img {
+  height: 30px;
+  display: block;
+}
+</style>

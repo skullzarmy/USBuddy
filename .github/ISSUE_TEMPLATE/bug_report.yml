@@ -1,0 +1,56 @@
+name: Bug Report
+description: Report a bug in the installer, runtime, embedded UI, or Home Assistant appliance
+labels: ["bug"]
+body:
+  - type: markdown
+    attributes:
+      value: |
+        For security vulnerabilities, **do not** open a public issue. Use the private reporting flow in [SECURITY.md](../../blob/main/SECURITY.md).
+  - type: dropdown
+    id: surface
+    attributes:
+      label: Affected component
+      options:
+        - Installer GUI
+        - Installer CLI / TUI
+        - Runtime / Embedded Chat UI
+        - Home Assistant Add-on / Wyoming Voice / Needle 3
+        - Editor Bridge / Local MCP / Browser Extension
+        - Documentation / GitHub Pages Site
+    validations:
+      required: true
+  - type: textarea
+    id: summary
+    attributes:
+      label: What happened?
+      description: Clear description of the bug and what you expected instead.
+    validations:
+      required: true
+  - type: textarea
+    id: steps
+    attributes:
+      label: Steps to reproduce
+      placeholder: |
+        1. Launch ...
+        2. Select ...
+        3. Observe error ...
+    validations:
+      required: true
+  - type: input
+    id: environment
+    attributes:
+      label: Host environment
+      description: OS, CPU architecture, available RAM, and GPU (if any).
+      placeholder: "e.g., macOS 15 arm64 (16 GB), Raspberry Pi 5 8 GB (HAOS 15.1), Windows 11 x64"
+    validations:
+      required: true
+  - type: input
+    id: drive
+    attributes:
+      label: USB drive details (if relevant)
+      placeholder: "e.g., 128 GB SanDisk Extreme Pro exFAT on USB 3.2"
+  - type: textarea
+    id: logs
+    attributes:
+      label: Relevant logs or error output
+      render: shell

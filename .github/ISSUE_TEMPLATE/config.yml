@@ -1,0 +1,8 @@
+blank_issues_enabled: false
+contact_links:
+  - name: Security Vulnerability Report (Private)
+    url: https://github.com/skullzarmy/USBuddy/security/advisories/new
+    about: Privately report a security vulnerability instead of opening a public issue.
+  - name: Documentation Site
+    url: https://skullzarmy.github.io/USBuddy/
+    about: Browse setup guides, hardware sizing tables, and the full model & voice catalog.

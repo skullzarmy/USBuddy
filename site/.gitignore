@@ -1,0 +1,6 @@
+node_modules/
+src/docs/
+src/.generated/
+src/public/icon.png
+src/.vitepress/cache/
+src/.vitepress/dist/
