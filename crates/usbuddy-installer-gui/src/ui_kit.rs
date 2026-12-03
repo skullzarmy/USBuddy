@@ -153,34 +153,43 @@ pub fn section_card<R>(
     header_right: impl FnOnce(&mut Ui),
     body: impl FnOnce(&mut Ui) -> R,
 ) -> R {
-    let outer_w = ui.available_width().clamp(260.0, 960.0);
-    let inner_w = (outer_w - 40.0).max(220.0);
+    let outer_w = ui.available_width().max(240.0);
+    // 20px left + 20px right margin + 2px stroke = 42px frame overhead.
+    let inner_w = (outer_w - 42.0).max(198.0);
     Frame::new()
         .fill(BG_CARD)
         .stroke(Stroke::new(1.0, BORDER))
         .corner_radius(CornerRadius::same(12))
         .inner_margin(Margin::symmetric(20, 16))
         .show(ui, |ui| {
-            ui.set_min_width(inner_w);
-            ui.set_max_width(inner_w);
+            ui.vertical(|ui| {
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
 
-            // Header row: single-line title (left) + optional right-side badge/action,
-            // followed by full-width wrapped subtitle so nothing ever collides.
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).size(15.0).strong().color(TEXT_PRIMARY));
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    header_right(ui);
-                });
-            });
-            if let Some(sub) = subtitle {
-                ui.add_space(2.0);
-                ui.add(
-                    egui::Label::new(RichText::new(sub).size(12.0).color(TEXT_SECONDARY)).wrap(),
+                // Header row: single-line title (left) + optional right-side badge/action,
+                // followed by full-width wrapped subtitle so nothing ever collides.
+                ui.allocate_ui_with_layout(
+                    Vec2::new(inner_w, 24.0),
+                    Layout::left_to_right(Align::Center),
+                    |ui| {
+                        ui.label(RichText::new(title).size(15.0).strong().color(TEXT_PRIMARY));
+                        ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                            header_right(ui);
+                        });
+                    },
                 );
-            }
+                if let Some(sub) = subtitle {
+                    ui.add_space(2.0);
+                    ui.add(
+                        egui::Label::new(RichText::new(sub).size(12.0).color(TEXT_SECONDARY))
+                            .wrap(),
+                    );
+                }
 
-            ui.add_space(12.0);
-            body(ui)
+                ui.add_space(12.0);
+                body(ui)
+            })
+            .inner
         })
         .inner
 }
@@ -188,7 +197,8 @@ pub fn section_card<R>(
 /// Generously padded rounded row container for scannable lists (models, voice
 /// packs, downloads). Replaces jagged `egui::Grid` tables.
 pub fn list_row<R>(ui: &mut Ui, highlight: bool, body: impl FnOnce(&mut Ui) -> R) -> R {
-    let inner_w = (ui.available_width() - 28.0).max(200.0);
+    // 14px left + 14px right margin + 2px stroke = 30px frame overhead.
+    let inner_w = (ui.available_width() - 30.0).max(180.0);
     let fill = if highlight { BG_ROW_SELECTED } else { BG_ROW };
     let stroke = if highlight {
         Stroke::new(1.0, ACCENT)
@@ -201,9 +211,12 @@ pub fn list_row<R>(ui: &mut Ui, highlight: bool, body: impl FnOnce(&mut Ui) -> R
         .corner_radius(CornerRadius::same(9))
         .inner_margin(Margin::symmetric(14, 10))
         .show(ui, |ui| {
-            ui.set_min_width(inner_w);
-            ui.set_max_width(inner_w);
-            body(ui)
+            ui.vertical(|ui| {
+                ui.set_min_width(inner_w);
+                ui.set_max_width(inner_w);
+                body(ui)
+            })
+            .inner
         })
         .inner
 }
@@ -213,27 +226,45 @@ pub fn list_row<R>(ui: &mut Ui, highlight: bool, body: impl FnOnce(&mut Ui) -> R
 // --------------------------------------------------------------------
 
 /// Soft-tinted rounded pill badge (Fit status, Installed, Role, Mode).
+/// Uses `allocate_exact_size` + `painter` (never `Frame::show`) so it aligns
+/// pixel-perfectly inside BOTH `left_to_right` and `right_to_left` layouts.
 pub fn pill(ui: &mut Ui, text: &str, fg: Color32, bg: Color32) -> Response {
-    Frame::new()
-        .fill(bg)
-        .stroke(Stroke::new(1.0, fg.linear_multiply(0.35)))
-        .corner_radius(CornerRadius::same(12))
-        .inner_margin(Margin::symmetric(9, 2))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(11.5).strong().color(fg));
-        })
-        .response
+    let font_id = FontId::new(11.5, FontFamily::Proportional);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font_id, fg);
+    let pad_x = 9.0;
+    let pad_y = 3.0;
+    let desired = Vec2::new(
+        galley.size().x + pad_x * 2.0,
+        (galley.size().y + pad_y * 2.0).max(20.0),
+    );
+    let (rect, resp) = ui.allocate_exact_size(desired, Sense::click());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect(
+            rect,
+            CornerRadius::same(11),
+            bg,
+            Stroke::new(1.0, fg.linear_multiply(0.4)),
+            egui::StrokeKind::Inside,
+        );
+        let text_pos = rect.center() - galley.size() * 0.5;
+        painter.galley(text_pos, galley, fg);
+    }
+    resp
 }
 
 /// Subtle micro-tag for model capabilities (`vision`, `code`, `reasoning`).
 pub fn micro_chip(ui: &mut Ui, text: &str, fg: Color32) {
-    Frame::new()
-        .fill(CHIP_BG)
-        .corner_radius(CornerRadius::same(5))
-        .inner_margin(Margin::symmetric(6, 1))
-        .show(ui, |ui| {
-            ui.label(RichText::new(text).size(10.5).color(fg));
-        });
+    let font_id = FontId::new(10.5, FontFamily::Proportional);
+    let galley = ui.painter().layout_no_wrap(text.to_string(), font_id, fg);
+    let desired = Vec2::new(galley.size().x + 12.0, (galley.size().y + 4.0).max(17.0));
+    let (rect, _) = ui.allocate_exact_size(desired, Sense::hover());
+    if ui.is_rect_visible(rect) {
+        let painter = ui.painter();
+        painter.rect_filled(rect, CornerRadius::same(5), CHIP_BG);
+        let text_pos = rect.center() - galley.size() * 0.5;
+        painter.galley(text_pos, galley, fg);
+    }
 }
 
 /// Selectable pill filter chip for category / role filters.
@@ -327,7 +358,7 @@ pub fn wizard_footer(
 ) -> (bool, bool) {
     let mut go_back = false;
     let mut go_next = false;
-    let width = ui.available_width().clamp(260.0, 960.0);
+    let width = ui.available_width().max(240.0);
     ui.add_space(14.0);
     ui.allocate_ui_with_layout(
         Vec2::new(width, 38.0),
@@ -366,33 +397,43 @@ pub fn selectable_tile(
     } else {
         Stroke::new(1.0, BORDER)
     };
+    let clean_title = if badge_text.is_some() {
+        title.trim_end_matches(" (Experimental)")
+    } else {
+        title
+    };
     let frame_resp = Frame::new()
         .fill(fill)
         .stroke(stroke)
         .corner_radius(CornerRadius::same(10))
         .inner_margin(Margin::symmetric(14, 12))
         .show(ui, |ui| {
-            ui.set_width(width);
-            ui.set_min_height(68.0);
-            ui.horizontal(|ui| {
-                ui.label(RichText::new(title).size(13.5).strong().color(if selected {
-                    ACCENT_LIGHT
-                } else {
-                    TEXT_PRIMARY
-                }));
-                if let Some(b) = badge_text {
-                    pill(ui, b, WARNING, WARNING_BG);
-                }
-                ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                    if selected {
-                        ui.label(RichText::new("✓").size(13.5).strong().color(ACCENT_LIGHT));
+            ui.vertical(|ui| {
+                ui.set_min_width(width);
+                ui.set_max_width(width);
+                ui.set_min_height(64.0);
+                ui.horizontal(|ui| {
+                    ui.label(
+                        RichText::new(clean_title)
+                            .size(13.5)
+                            .strong()
+                            .color(if selected { ACCENT_LIGHT } else { TEXT_PRIMARY }),
+                    );
+                    if let Some(b) = badge_text {
+                        pill(ui, b, WARNING, WARNING_BG);
                     }
+                    ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
+                        if selected {
+                            ui.label(RichText::new("✓").size(13.5).strong().color(ACCENT_LIGHT));
+                        }
+                    });
                 });
+                ui.add_space(4.0);
+                ui.add(
+                    egui::Label::new(RichText::new(summary).size(12.0).color(TEXT_SECONDARY))
+                        .wrap(),
+                );
             });
-            ui.add_space(4.0);
-            ui.add(
-                egui::Label::new(RichText::new(summary).size(12.0).color(TEXT_SECONDARY)).wrap(),
-            );
         });
 
     ui.interact(frame_resp.response.rect, egui::Id::new(id), Sense::click())

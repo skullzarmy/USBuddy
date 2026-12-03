@@ -68,6 +68,10 @@ struct Cli {
     /// Path to act as the USB drive root. May be supplied later via the UI.
     #[arg(long)]
     drive: Option<PathBuf>,
+    /// Internal visual-verification hook: render each page, save PNGs to this
+    /// directory, and exit cleanly.
+    #[arg(long, hide = true)]
+    debug_screenshots: Option<PathBuf>,
 }
 
 enum Job {
@@ -642,6 +646,11 @@ struct App {
     current_page: Page,
     log_open: bool,
     selected_preset_id: Option<String>,
+    // Optional headless-style visual capture stepper (`--debug-screenshots`).
+    screenshot_dir: Option<PathBuf>,
+    screenshot_step: usize,
+    screenshot_wait: u8,
+    screenshot_pending: bool,
 
     // Log + worker
     output: Vec<String>,
@@ -706,6 +715,10 @@ impl App {
             current_page: Page::Home,
             log_open: false,
             selected_preset_id: None,
+            screenshot_dir: None,
+            screenshot_step: 0,
+            screenshot_wait: 0,
+            screenshot_pending: false,
             output: vec![format!(
                 "USBuddy installer (GUI) {} — {}/{} • {:.1} GiB RAM available",
                 compiled_version(),
@@ -826,10 +839,11 @@ impl App {
             return;
         }
         match load_catalog(&path) {
-            Ok(c) => {
+            Ok(c) if !c.models.is_empty() => {
                 self.catalog = Some(c);
                 self.catalog_source = CatalogSource::Drive;
             }
+            Ok(_) => {}
             Err(error) => {
                 self.log(format!("[warn] drive catalog parse: {error}"));
             }
@@ -1628,7 +1642,12 @@ fn load_window_icon() -> Option<egui::IconData> {
 
 fn main() -> eframe::Result<()> {
     let cli = Cli::parse();
-    let app = App::new(cli.drive);
+    let mut app = App::new(cli.drive);
+    if let Some(dir) = cli.debug_screenshots {
+        let _ = std::fs::create_dir_all(&dir);
+        app.screenshot_dir = Some(dir);
+        app.current_page = Page::Setup;
+    }
     let mut viewport = egui::ViewportBuilder::default()
         .with_inner_size([1120.0, 760.0])
         .with_min_inner_size([860.0, 560.0])

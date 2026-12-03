@@ -37,18 +37,76 @@ use crate::{
 impl eframe::App for App {
     fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
         self.drain_jobs();
-        if self.job_running || self.queue.has_active_work() || self.storage_probe_rx.is_some() {
+        if self.job_running
+            || self.queue.has_active_work()
+            || self.storage_probe_rx.is_some()
+            || self.screenshot_dir.is_some()
+        {
             ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(150));
+                .request_repaint_after(std::time::Duration::from_millis(120));
         }
 
         self.render_nav_rail(ui);
         self.render_bottom_bar_and_log(ui);
         self.render_main(ui);
+
+        self.step_debug_screenshots(ui.ctx());
     }
 }
 
 impl App {
+    fn step_debug_screenshots(&mut self, ctx: &egui::Context) {
+        let Some(dir) = self.screenshot_dir.clone() else {
+            return;
+        };
+        const PAGES: [(Page, &str); 5] = [
+            (Page::Setup, "01_setup.png"),
+            (Page::Models, "02_models.png"),
+            (Page::Voice, "03_voice.png"),
+            (Page::Home, "04_launch.png"),
+            (Page::Settings, "05_settings.png"),
+        ];
+
+        // Collect any delivered framebuffer screenshot first.
+        let captured = ctx.input(|i| {
+            i.events.iter().find_map(|ev| match ev {
+                egui::Event::Screenshot { image, .. } => Some(image.clone()),
+                _ => None,
+            })
+        });
+        if let Some(img) = captured
+            && self.screenshot_pending
+        {
+            if let Some((_, name)) = PAGES.get(self.screenshot_step) {
+                let [w, h] = img.size;
+                let mut rgba = Vec::with_capacity(w * h * 4);
+                for px in &img.pixels {
+                    rgba.extend_from_slice(&px.to_array());
+                }
+                if let Some(buf) = image::RgbaImage::from_raw(w as u32, h as u32, rgba) {
+                    let _ = buf.save(dir.join(name));
+                }
+            }
+            self.screenshot_pending = false;
+            self.screenshot_step += 1;
+            self.screenshot_wait = 0;
+            if let Some((next_page, _)) = PAGES.get(self.screenshot_step) {
+                self.current_page = *next_page;
+            } else {
+                ctx.send_viewport_cmd(egui::ViewportCommand::Close);
+            }
+            return;
+        }
+
+        if self.screenshot_step < PAGES.len() && !self.screenshot_pending {
+            self.current_page = PAGES[self.screenshot_step].0;
+            self.screenshot_wait += 1;
+            if self.screenshot_wait >= 4 {
+                self.screenshot_pending = true;
+                ctx.send_viewport_cmd(egui::ViewportCommand::Screenshot(Default::default()));
+            }
+        }
+    }
     // ----------------------------------------------------------------
     // Left navigation rail (clean numbered wizard steps)
     // ----------------------------------------------------------------
@@ -116,52 +174,78 @@ impl App {
 
                 self.nav_step_row(ui, Page::Settings, None, true);
 
-                // Bottom system / target drive summary
+                // Bottom system / target drive summary (compact fixed-height card pinned cleanly to bottom)
                 ui.with_layout(Layout::bottom_up(Align::LEFT), |ui| {
-                    Frame::new()
-                        .fill(BG_CARD)
-                        .stroke(Stroke::new(1.0, BORDER))
-                        .corner_radius(CornerRadius::same(9))
-                        .inner_margin(Margin::symmetric(10, 8))
-                        .show(ui, |ui| {
-                            ui.set_width((ui.available_width() - 20.0).max(120.0));
-                            let drive_label = self
-                                .layout()
-                                .and_then(|l| {
-                                    l.root()
-                                        .file_name()
-                                        .and_then(|n| n.to_str())
-                                        .map(|s| s.to_string())
-                                        .or_else(|| Some(format_path(l.root())))
-                                })
-                                .unwrap_or_else(|| "No drive selected".to_string());
-                            ui.label(
-                                RichText::new(drive_label)
-                                    .size(12.0)
-                                    .strong()
-                                    .color(if r.drive_ok { TEXT_PRIMARY } else { TEXT_MUTED }),
-                            );
-                            if let Some(p) = &self.storage_profile {
-                                let avail = p
-                                    .available_bytes
-                                    .map(|b| format!("{} free", format_bytes(b)))
-                                    .unwrap_or_default();
-                                let detail = if avail.is_empty() {
-                                    p.kind.label().to_string()
-                                } else {
-                                    format!("{} · {avail}", p.kind.label())
-                                };
-                                ui.label(RichText::new(detail).size(10.5).color(TEXT_SECONDARY));
-                            }
-                            ui.label(
-                                RichText::new(format!(
-                                    "Host: {:.1} GiB RAM free",
-                                    self.memory.available_bytes as f64 / 1_073_741_824.0
-                                ))
-                                .size(10.5)
-                                .color(TEXT_MUTED),
-                            );
-                        });
+                    let box_w = ui.available_width();
+                    ui.allocate_ui_with_layout(
+                        Vec2::new(box_w, 78.0),
+                        Layout::top_down(Align::LEFT),
+                        |ui| {
+                            Frame::new()
+                                .fill(BG_CARD)
+                                .stroke(Stroke::new(1.0, BORDER))
+                                .corner_radius(CornerRadius::same(9))
+                                .inner_margin(Margin::symmetric(10, 8))
+                                .show(ui, |ui| {
+                                    ui.vertical(|ui| {
+                                        let inner = (box_w - 22.0).max(120.0);
+                                        ui.set_min_width(inner);
+                                        ui.set_max_width(inner);
+                                        let drive_label = self
+                                            .layout()
+                                            .and_then(|l| {
+                                                l.root()
+                                                    .file_name()
+                                                    .and_then(|n| n.to_str())
+                                                    .map(|s| s.to_string())
+                                                    .or_else(|| Some(format_path(l.root())))
+                                            })
+                                            .unwrap_or_else(|| "No drive selected".to_string());
+                                        ui.add(
+                                            egui::Label::new(
+                                                RichText::new(drive_label)
+                                                    .size(12.0)
+                                                    .strong()
+                                                    .color(if r.drive_ok {
+                                                        TEXT_PRIMARY
+                                                    } else {
+                                                        TEXT_MUTED
+                                                    }),
+                                            )
+                                            .truncate(),
+                                        );
+                                        if let Some(p) = &self.storage_profile {
+                                            let avail = p
+                                                .available_bytes
+                                                .map(|b| format!("{} free", format_bytes(b)))
+                                                .unwrap_or_default();
+                                            let detail = if avail.is_empty() {
+                                                p.kind.label().to_string()
+                                            } else {
+                                                format!("{} · {avail}", p.kind.label())
+                                            };
+                                            ui.add(
+                                                egui::Label::new(
+                                                    RichText::new(detail)
+                                                        .size(10.5)
+                                                        .color(TEXT_SECONDARY),
+                                                )
+                                                .truncate(),
+                                            );
+                                        }
+                                        ui.label(
+                                            RichText::new(format!(
+                                                "Host: {:.1} GiB RAM free",
+                                                self.memory.available_bytes as f64
+                                                    / 1_073_741_824.0
+                                            ))
+                                            .size(10.5)
+                                            .color(TEXT_MUTED),
+                                        );
+                                    });
+                                });
+                        },
+                    );
                 });
             });
     }
@@ -397,15 +481,15 @@ impl App {
     // ----------------------------------------------------------------
 
     fn render_main(&mut self, ui: &mut Ui) {
+        // Zero outer margin on CentralPanel so the vertical ScrollArea and its
+        // scrollbar sit cleanly flush at the true right edge of the window
+        // (never floating mid-page with a drop-shadow cutting across content).
         egui::CentralPanel::default()
-            .frame(
-                Frame::new()
-                    .fill(BG_CANVAS)
-                    .inner_margin(Margin::symmetric(32, 24)),
-            )
+            .frame(Frame::new().fill(BG_CANVAS).inner_margin(Margin::same(0)))
             .show_inside(ui, |ui| {
-                // Header row (clamped to same 960px column as cards)
-                let header_w = ui.available_width().clamp(260.0, 960.0);
+                let panel_w = ui.available_width();
+                // 28px left + 28px right padding + 14px scrollbar gutter.
+                let content_w = (panel_w - 70.0).clamp(260.0, 920.0);
                 let (title, subtitle) = match self.current_page {
                     Page::Setup => (
                         "Setup",
@@ -429,66 +513,79 @@ impl App {
                     ),
                 };
 
-                ui.allocate_ui_with_layout(
-                    Vec2::new(header_w, 28.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.label(
-                            RichText::new(title)
-                                .size(22.0)
-                                .strong()
-                                .color(TEXT_PRIMARY),
-                        );
-
-                        if self.current_page == Page::Models {
-                            ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
-                                if secondary_button(ui, !self.job_running, "Refresh catalog")
-                                    .on_hover_text(
-                                        "Fetch latest catalog from network (falls back to bundled offline snapshot).",
-                                    )
-                                    .clicked()
-                                {
-                                    self.action_refresh_catalog_network();
-                                }
-                                let n = self.catalog.as_ref().map(|c| c.models.len()).unwrap_or(0);
-                                ui.label(
-                                    RichText::new(format!(
-                                        "{n} models · {}",
-                                        self.catalog_source.label()
-                                    ))
-                                    .size(11.5)
-                                    .color(TEXT_MUTED),
-                                );
-                            });
-                        }
-                    },
-                );
-                ui.add_space(2.0);
-                ui.allocate_ui_with_layout(
-                    Vec2::new(header_w, 18.0),
-                    Layout::left_to_right(Align::Center),
-                    |ui| {
-                        ui.add(
-                            egui::Label::new(
-                                RichText::new(subtitle).size(12.5).color(TEXT_SECONDARY),
-                            )
-                            .wrap(),
-                        );
-                    },
-                );
-                ui.add_space(18.0);
-
                 egui::ScrollArea::vertical()
                     .auto_shrink([false, false])
                     .show(ui, |ui| {
-                        match self.current_page {
-                            Page::Setup => self.render_page_setup(ui),
-                            Page::Models => self.render_page_models(ui),
-                            Page::Voice => self.render_page_voice(ui),
-                            Page::Home => self.render_page_launch(ui),
-                            Page::Settings => self.render_page_settings(ui),
-                        }
-                        ui.add_space(16.0);
+                        Frame::new()
+                            .fill(Color32::TRANSPARENT)
+                            .inner_margin(Margin::symmetric(28, 22))
+                            .show(ui, |ui| {
+                                ui.vertical(|ui| {
+                                    ui.set_min_width(content_w);
+                                    ui.set_max_width(content_w);
+
+                                    // Page header
+                                    ui.horizontal(|ui| {
+                                        ui.label(
+                                            RichText::new(title)
+                                                .size(22.0)
+                                                .strong()
+                                                .color(TEXT_PRIMARY),
+                                        );
+                                        if self.current_page == Page::Models {
+                                            ui.with_layout(
+                                                Layout::right_to_left(Align::Center),
+                                                |ui| {
+                                                    if secondary_button(
+                                                        ui,
+                                                        !self.job_running,
+                                                        "Refresh catalog",
+                                                    )
+                                                    .on_hover_text(
+                                                        "Fetch latest catalog from network (falls back to bundled offline snapshot).",
+                                                    )
+                                                    .clicked()
+                                                    {
+                                                        self.action_refresh_catalog_network();
+                                                    }
+                                                    let n = self
+                                                        .catalog
+                                                        .as_ref()
+                                                        .map(|c| c.models.len())
+                                                        .unwrap_or(0);
+                                                    ui.label(
+                                                        RichText::new(format!(
+                                                            "{n} models · {}",
+                                                            self.catalog_source.label()
+                                                        ))
+                                                        .size(11.5)
+                                                        .color(TEXT_MUTED),
+                                                    );
+                                                },
+                                            );
+                                        }
+                                    });
+                                    ui.add_space(2.0);
+                                    ui.add(
+                                        egui::Label::new(
+                                            RichText::new(subtitle)
+                                                .size(12.5)
+                                                .color(TEXT_SECONDARY),
+                                        )
+                                        .wrap(),
+                                    );
+                                    ui.add_space(18.0);
+
+                                    match self.current_page {
+                                        Page::Setup => self.render_page_setup(ui),
+                                        Page::Models => self.render_page_models(ui),
+                                        Page::Voice => self.render_page_voice(ui),
+                                        Page::Home => self.render_page_launch(ui),
+                                        Page::Settings => self.render_page_settings(ui),
+                                    }
+                                    ui.add_space(16.0);
+                                });
+                            });
                     });
             });
     }
@@ -524,8 +621,8 @@ impl App {
         let Some((active, newer)) = self.drive_update_available() else {
             return;
         };
-        let outer_w = ui.available_width().clamp(260.0, 960.0);
-        let inner_w = (outer_w - 32.0).max(220.0);
+        let outer_w = ui.available_width().max(240.0);
+        let inner_w = (outer_w - 34.0).max(200.0);
         Frame::new()
             .fill(WARNING_BG)
             .stroke(Stroke::new(1.0, WARNING.linear_multiply(0.65)))
@@ -584,10 +681,11 @@ impl App {
             |ui| {
                 // Path input + Browse button
                 ui.horizontal(|ui| {
-                    let input_w = (ui.available_width() - 104.0).max(180.0);
+                    let input_w = (ui.available_width() - 130.0).max(160.0);
                     let resp = ui.add(
                         egui::TextEdit::singleline(&mut self.drive)
                             .hint_text("/Volumes/USBUDDY")
+                            .margin(Margin::symmetric(10, 7))
                             .desired_width(input_w),
                     );
                     if resp.changed() {
@@ -680,68 +778,78 @@ impl App {
             |ui| {
                 let avail = ui.available_width();
                 let cols = if avail >= 520.0 { 2 } else { 1 };
+                let gap = 12.0;
+                // Each tile has 28px horizontal margin (14 left + 14 right) + 3px border safety.
                 let tile_w = if cols == 2 {
-                    ((avail - 12.0) / 2.0 - 28.0).max(180.0)
+                    ((avail - gap) / 2.0 - 30.0).max(180.0)
                 } else {
-                    (avail - 28.0).max(180.0)
+                    (avail - 30.0).max(180.0)
                 };
 
-                egui::Grid::new("mode-tiles-grid")
-                    .num_columns(cols)
-                    .spacing([12.0, 12.0])
-                    .show(ui, |ui| {
-                        for (idx, prof) in DriveProfile::ALL.iter().copied().enumerate() {
+                let mut picked_prof: Option<DriveProfile> = None;
+                for (row_idx, row) in DriveProfile::ALL.chunks(cols).enumerate() {
+                    if row_idx > 0 {
+                        ui.add_space(10.0);
+                    }
+                    ui.horizontal(|ui| {
+                        ui.spacing_mut().item_spacing.x = gap;
+                        for &prof in row {
                             let selected = self.drive_profile == prof;
                             let exp_badge = prof.is_experimental().then_some("Experimental");
+                            let tile_title = match prof {
+                                DriveProfile::ChatOnTheGo => "Chat on the Go",
+                                DriveProfile::HomeAssistant => "Home Assistant",
+                                DriveProfile::MimirMeetings => "USBuddy × Mimir",
+                                DriveProfile::AllInOne => "All-in-One",
+                            };
                             let resp = selectable_tile(
                                 ui,
                                 ("mode-tile", prof.id()),
                                 tile_w,
                                 selected,
-                                prof.label(),
+                                tile_title,
                                 exp_badge,
                                 prof.summary(),
                             );
                             if resp.clicked() {
-                                self.drive_profile = prof;
-                                self.selected_preset_id = None;
-                                match prof {
-                                    DriveProfile::HomeAssistant => {
-                                        self.voice_target =
-                                            VoiceTargetChoice::Single(EngineTarget::LINUX_ARM64);
-                                        self.ram_preview = RamPreviewTarget::Pi4_4Gb;
-                                        self.model_category = ModelCategoryFilter::FitsTarget;
-                                    }
-                                    DriveProfile::ChatOnTheGo | DriveProfile::MimirMeetings => {
-                                        self.ram_preview = RamPreviewTarget::ThisHost;
-                                        self.model_category = ModelCategoryFilter::All;
-                                        self.voice_target = VoiceTargetChoice::Single(
-                                            EngineTarget::current_host()
-                                                .unwrap_or(EngineTarget::MACOS_ARM64),
-                                        );
-                                    }
-                                    DriveProfile::AllInOne => {
-                                        self.ram_preview = RamPreviewTarget::ThisHost;
-                                        self.model_category = ModelCategoryFilter::All;
-                                        self.voice_target = VoiceTargetChoice::AllPlatforms;
-                                    }
-                                }
-                                if let Some(layout) = self.layout().cloned() {
-                                    match DriveProfileConfig::for_profile(prof).save(&layout) {
-                                        Ok(()) => {
-                                            self.log(format!("✓ Mode set to {}", prof.label()))
-                                        }
-                                        Err(e) => self.log(format!(
-                                            "[error] could not save drive profile: {e}"
-                                        )),
-                                    }
-                                }
-                            }
-                            if cols == 1 || idx % 2 == 1 {
-                                ui.end_row();
+                                picked_prof = Some(prof);
                             }
                         }
                     });
+                }
+
+                if let Some(prof) = picked_prof {
+                    self.drive_profile = prof;
+                    self.selected_preset_id = None;
+                    match prof {
+                        DriveProfile::HomeAssistant => {
+                            self.voice_target =
+                                VoiceTargetChoice::Single(EngineTarget::LINUX_ARM64);
+                            self.ram_preview = RamPreviewTarget::Pi4_4Gb;
+                            self.model_category = ModelCategoryFilter::FitsTarget;
+                        }
+                        DriveProfile::ChatOnTheGo | DriveProfile::MimirMeetings => {
+                            self.ram_preview = RamPreviewTarget::ThisHost;
+                            self.model_category = ModelCategoryFilter::All;
+                            self.voice_target = VoiceTargetChoice::Single(
+                                EngineTarget::current_host().unwrap_or(EngineTarget::MACOS_ARM64),
+                            );
+                        }
+                        DriveProfile::AllInOne => {
+                            self.ram_preview = RamPreviewTarget::ThisHost;
+                            self.model_category = ModelCategoryFilter::All;
+                            self.voice_target = VoiceTargetChoice::AllPlatforms;
+                        }
+                    }
+                    if let Some(layout) = self.layout().cloned() {
+                        match DriveProfileConfig::for_profile(prof).save(&layout) {
+                            Ok(()) => self.log(format!("✓ Mode set to {}", prof.label())),
+                            Err(e) => {
+                                self.log(format!("[error] could not save drive profile: {e}"))
+                            }
+                        }
+                    }
+                }
             },
         );
     }
@@ -1144,8 +1252,9 @@ impl App {
                 |ui| {
                     list_row(ui, is_recommended, |ui| {
                         ui.horizontal(|ui| {
-                            let left_w = (ui.available_width() - 180.0).max(160.0);
+                            let left_w = (ui.available_width() - 190.0).max(160.0);
                             ui.vertical(|ui| {
+                                ui.set_min_width(left_w);
                                 ui.set_max_width(left_w);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.label(
@@ -1244,6 +1353,7 @@ impl App {
                     ui.add(
                         egui::TextEdit::singleline(&mut self.model_search)
                             .hint_text("Search models (qwen, gemma, kimi, laya)…")
+                            .margin(Margin::symmetric(10, 6))
                             .desired_width(search_w),
                     );
                     ui.with_layout(Layout::right_to_left(Align::Center), |ui| {
@@ -1338,6 +1448,7 @@ impl App {
                                 ui.add_space(3.0);
                                 ui.horizontal_wrapped(|ui| {
                                     ui.spacing_mut().item_spacing.x = 5.0;
+                                    let mut shown_any = false;
                                     if model.profile != "aligned" {
                                         let prof_col = if model.profile == "code" {
                                             ACCENT_LIGHT
@@ -1345,28 +1456,46 @@ impl App {
                                             WARNING
                                         };
                                         micro_chip(ui, &model.profile, prof_col);
+                                        shown_any = true;
                                     }
                                     if model.capabilities.iter().any(|c| c == "systemone") {
                                         micro_chip(ui, "system-1", PURPLE);
+                                        shown_any = true;
                                     }
                                     if model.mmproj.is_some()
                                         || model.capabilities.iter().any(|c| c == "vision")
                                     {
                                         micro_chip(ui, "vision", ACCENT_LIGHT);
+                                        shown_any = true;
                                     }
                                     if model.capabilities.iter().any(|c| c == "audio") {
                                         micro_chip(ui, "audio", SUCCESS);
+                                        shown_any = true;
                                     }
                                     if model.capabilities.iter().any(|c| c == "reasoning") {
                                         micro_chip(ui, "reasoning", TEXT_SECONDARY);
+                                        shown_any = true;
                                     }
                                     if model.capabilities.iter().any(|c| c == "code")
                                         && model.profile != "code"
                                     {
                                         micro_chip(ui, "code", ACCENT_LIGHT);
+                                        shown_any = true;
                                     }
                                     if model.auth.is_some() {
                                         micro_chip(ui, "HF token", WARNING);
+                                        shown_any = true;
+                                    }
+                                    if !shown_any {
+                                        if model
+                                            .capabilities
+                                            .iter()
+                                            .any(|c| c == "function_calling")
+                                        {
+                                            micro_chip(ui, "chat · tools", TEXT_SECONDARY);
+                                        } else {
+                                            micro_chip(ui, "chat", TEXT_SECONDARY);
+                                        }
                                     }
                                 });
                             });
@@ -1583,8 +1712,9 @@ impl App {
 
                 list_row(ui, true, |ui| {
                     ui.horizontal(|ui| {
-                        let left_w = (ui.available_width() - 210.0).max(160.0);
+                        let left_w = (ui.available_width() - 220.0).max(160.0);
                         ui.vertical(|ui| {
+                            ui.set_min_width(left_w);
                             ui.set_max_width(left_w);
                             ui.label(
                                 RichText::new(format!("{} Voice Pack", self.drive_profile.label()))
@@ -2424,8 +2554,12 @@ impl App {
             |_| {},
             |ui| {
                 ui.horizontal(|ui| {
-                    let w = (ui.available_width() - 120.0).max(180.0);
-                    ui.add(egui::TextEdit::singleline(&mut self.catalog_url).desired_width(w));
+                    let w = (ui.available_width() - 130.0).max(160.0);
+                    ui.add(
+                        egui::TextEdit::singleline(&mut self.catalog_url)
+                            .margin(Margin::symmetric(10, 7))
+                            .desired_width(w),
+                    );
                     if secondary_button(ui, true, "Reset").clicked() {
                         self.catalog_url = DEFAULT_CATALOG_URL.into();
                     }
@@ -2565,5 +2699,97 @@ fn format_queue_detail(item: &QueueItem) -> String {
             s
         }
         _ => format_bytes(item.bytes_done),
+    }
+}
+
+#[cfg(test)]
+mod tests {
+    use eframe::egui;
+    use tempfile::tempdir;
+
+    use super::*;
+    use crate::ui_kit;
+
+    /// Headless layout regression test: renders all 5 pages at both default
+    /// (1120x760) and minimum (860x560) viewport sizes and verifies that NO
+    /// text galley collapses into a narrow vertical ribbon (like the Grid
+    /// bug) and NO painted shape overflows horizontally past the viewport.
+    #[test]
+    fn all_pages_layout_cleanly_without_collapsed_text_or_overflow() {
+        let tmp = tempdir().unwrap();
+        let layout = usbuddy_core::layout::DriveLayout::new(tmp.path().to_path_buf());
+        layout.initialize_structure("0.1.5").unwrap();
+
+        let pages = [
+            Page::Setup,
+            Page::Models,
+            Page::Voice,
+            Page::Home,
+            Page::Settings,
+        ];
+        let viewports = [(1120.0_f32, 760.0_f32), (860.0_f32, 560.0_f32)];
+
+        for (vw, vh) in viewports {
+            let ctx = egui::Context::default();
+            ui_kit::install_fonts(&ctx);
+            ui_kit::apply_theme(&ctx);
+
+            let mut app = App::new(Some(tmp.path().to_path_buf()));
+            for page in pages {
+                app.current_page = page;
+                let mut raw = egui::RawInput {
+                    screen_rect: Some(egui::Rect::from_min_size(
+                        egui::Pos2::ZERO,
+                        egui::vec2(vw, vh),
+                    )),
+                    ..Default::default()
+                };
+                // Run two frames so egui layout converges.
+                let mut output = None;
+                for _ in 0..2 {
+                    let out = ctx.run_ui(raw.take(), |ui| {
+                        app.render_nav_rail(ui);
+                        app.render_bottom_bar_and_log(ui);
+                        app.render_main(ui);
+                    });
+                    output = Some(out);
+                }
+                let out = output.unwrap();
+                for clipped in &out.shapes {
+                    check_shape_sanity(&clipped.shape, vw, page.title());
+                }
+            }
+        }
+    }
+
+    fn check_shape_sanity(shape: &egui::epaint::Shape, vw: f32, page_name: &str) {
+        match shape {
+            egui::epaint::Shape::Vec(children) => {
+                for ch in children {
+                    check_shape_sanity(ch, vw, page_name);
+                }
+            }
+            egui::epaint::Shape::Text(text_shape) => {
+                let sz = text_shape.galley.size();
+                let text = text_shape.galley.text();
+                let rect = text_shape.visual_bounding_rect();
+                if text.is_empty() || !rect.is_finite() {
+                    return;
+                }
+                assert!(
+                    !(sz.y > 70.0 && sz.x < 70.0),
+                    "Collapsed vertical text ribbon on page '{page_name}' at width {vw}: size={sz:?}, text={text:?}"
+                );
+                assert!(
+                    rect.max.x <= vw + 2.0,
+                    "Text overflows viewport on page '{page_name}' at width {vw}: rect={rect:?}, text={text:?}",
+                );
+                assert!(
+                    rect.min.x >= -2.0,
+                    "Text clips left edge on page '{page_name}' at width {vw}: rect={rect:?}, text={text:?}",
+                );
+            }
+            _ => {}
+        }
     }
 }
