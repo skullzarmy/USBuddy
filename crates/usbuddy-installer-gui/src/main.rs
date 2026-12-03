@@ -8,6 +8,9 @@
 //! Long-running operations (downloads, network catalog fetch) run on a worker
 //! thread and stream log lines back via an mpsc channel.
 
+mod ui_kit;
+mod views;
+
 use std::{
     collections::VecDeque,
     path::{Path, PathBuf},
@@ -43,12 +46,7 @@ use usbuddy_core::{
         FitBand, MemorySnapshot, RamDecision, RamEstimateInput, assess_fit, detect_memory,
         estimate_kv_bytes_per_token_from_size,
     },
-    voice::{
-        DriveProfile, DriveProfileConfig, NeedleReplyMode, VoiceEngineKind, VoicePrefs, VoiceRole,
-        curated_voice_models, download_voice_model_with_progress,
-        install_voice_engine_with_progress, installed_voice_models, remove_voice_model,
-        voice_engine_statuses,
-    },
+    voice::{DriveProfile, DriveProfileConfig, VoicePrefs, VoiceRole},
 };
 
 const DEFAULT_CATALOG_URL: &str =
@@ -425,22 +423,33 @@ enum Page {
 }
 
 impl Page {
-    fn label(self) -> &'static str {
+    fn title(self) -> &'static str {
         match self {
-            Self::Home => "4 · Launch",
-            Self::Setup => "1 · Setup",
-            Self::Models => "2 · Models",
-            Self::Voice => "3 · Voice",
+            Self::Setup => "Setup",
+            Self::Models => "Models",
+            Self::Voice => "Voice",
+            Self::Home => "Launch",
             Self::Settings => "Settings",
         }
     }
-    fn icon(self) -> &'static str {
+
+    fn nav_subtitle(self) -> &'static str {
         match self {
-            Self::Home => "🚀",
-            Self::Setup => "🔧",
-            Self::Models => "📦",
-            Self::Voice => "🎙",
-            Self::Settings => "⚙",
+            Self::Setup => "Drive, mode & engine",
+            Self::Models => "Download AI models",
+            Self::Voice => "Optional · speech",
+            Self::Home => "Eject & use stick",
+            Self::Settings => "Concurrency & prefs",
+        }
+    }
+
+    fn step_number(self) -> Option<&'static str> {
+        match self {
+            Self::Setup => Some("1"),
+            Self::Models => Some("2"),
+            Self::Voice => Some("3"),
+            Self::Home => Some("4"),
+            Self::Settings => None,
         }
     }
 }
@@ -630,8 +639,9 @@ struct App {
     catalog_source: CatalogSource,
     engines: Vec<EngineStatus>,
     memory: MemorySnapshot,
-    show_settings: bool,
     current_page: Page,
+    log_open: bool,
+    selected_preset_id: Option<String>,
 
     // Log + worker
     output: Vec<String>,
@@ -693,8 +703,9 @@ impl App {
             catalog_source: CatalogSource::None,
             engines: Vec::new(),
             memory,
-            show_settings: false,
             current_page: Page::Home,
+            log_open: false,
+            selected_preset_id: None,
             output: vec![format!(
                 "USBuddy installer (GUI) {} — {}/{} • {:.1} GiB RAM available",
                 compiled_version(),
@@ -723,6 +734,9 @@ impl App {
         me.refresh_layout();
         me.refresh_engine_status();
         me.try_load_drive_catalog_silent();
+        if me.catalog.is_none() {
+            me.load_bundled_catalog_in_memory();
+        }
         // Start on the first incomplete wizard step.
         let r = me.readiness();
         me.current_page = if !(r.drive_ok && r.engine_ok && r.runtime_ok) {
@@ -819,6 +833,13 @@ impl App {
             Err(error) => {
                 self.log(format!("[warn] drive catalog parse: {error}"));
             }
+        }
+    }
+
+    fn load_bundled_catalog_in_memory(&mut self) {
+        if let Ok(parsed) = serde_json::from_str::<Catalog>(BUNDLED_CATALOG) {
+            self.catalog = Some(parsed);
+            self.catalog_source = CatalogSource::Bundled;
         }
     }
 
@@ -947,6 +968,9 @@ impl App {
             self.catalog = None;
             self.catalog_source = CatalogSource::None;
             self.try_load_drive_catalog_silent();
+            if self.catalog.is_none() {
+                self.load_bundled_catalog_in_memory();
+            }
             self.refresh_engine_status();
         }
     }
@@ -974,6 +998,7 @@ impl App {
             Ok(()) => {
                 self.log(format!("✓ Drive initialised at version {version}"));
                 self.action_install_runtime_host();
+                self.action_use_bundled_catalog();
                 self.refresh_engine_status();
             }
             Err(error) => self.log(format!("[error] init: {error}")),
@@ -1424,2469 +1449,122 @@ impl App {
             }
         });
     }
-}
 
-// --------------------------------------------------------------------
-// UI
-// --------------------------------------------------------------------
-
-impl eframe::App for App {
-    fn ui(&mut self, ui: &mut egui::Ui, _frame: &mut eframe::Frame) {
-        self.drain_jobs();
-        // Immediate-mode gotcha: without an explicit repaint request, egui
-        // only redraws on user input — background downloads would appear
-        // frozen until the user scrolls. Keep frames coming while any
-        // blocking job OR queued download is in flight.
-        if self.job_running || self.queue.has_active_work() || self.storage_probe_rx.is_some() {
-            ui.ctx()
-                .request_repaint_after(std::time::Duration::from_millis(150));
-        }
-
-        self.render_nav_rail(ui);
-        self.render_log_panel(ui);
-        self.render_main(ui);
-
-        if self.show_settings {
-            self.render_settings_window(ui.ctx());
-        }
-    }
-}
-
-impl App {
-    /// Left navigation rail: mascot at the top, page buttons with status
-    /// dots so the user always knows whether each step is complete, then
-    /// version footer at the bottom.
-    fn render_nav_rail(&mut self, ui: &mut egui::Ui) {
-        let r = self.readiness();
-        let setup_done = r.drive_ok && r.engine_ok && r.runtime_ok;
-        let models_done = r.models_ok;
-        // Home tab is "good" when the drive is fully provisioned and ready to
-        // launch from the stick. We no longer track a runtime process inside
-        // the installer — the launcher on the stick owns that lifecycle.
-        let home_ready = setup_done && models_done;
-
-        egui::Panel::left("nav-rail")
-            .resizable(false)
-            .default_size(220.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(0x12, 0x16, 0x1d))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        egui::Color32::from_rgb(0x2a, 0x31, 0x3c),
-                    ))
-                    .inner_margin(egui::Margin::same(16)),
-            )
-            .show_inside(ui, |ui| {
-                // Brand block — mascot + name
-                ui.horizontal(|ui| {
-                    if let Some(tex) = &self.mascot {
-                        ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(48.0, 48.0)));
-                        ui.add_space(8.0);
-                    }
-                    ui.vertical(|ui| {
-                        ui.label(
-                            egui::RichText::new("USBuddy")
-                                .size(20.0)
-                                .strong()
-                                .color(egui::Color32::from_rgb(0x2d, 0xa3, 0xf6)),
-                        );
-                        ui.label(
-                            egui::RichText::new("ride or die · no narcs")
-                                .size(10.0)
-                                .color(egui::Color32::from_rgb(0x6b, 0x77, 0x85)),
-                        );
-                    });
-                });
-                ui.add_space(18.0);
-
-                // Nav buttons in wizard order. Later steps unlock as their
-                // prerequisites complete.
-                let voice_done = self
-                    .layout()
-                    .map(|l| !installed_voice_models(l).is_empty())
-                    .unwrap_or(false);
-                self.nav_button(ui, Page::Setup, Some(setup_done), true);
-                self.nav_button(ui, Page::Models, Some(models_done), r.drive_ok);
-                self.nav_button(ui, Page::Voice, Some(voice_done), r.drive_ok);
-                self.nav_button(ui, Page::Home, Some(home_ready), setup_done);
-                self.nav_button(ui, Page::Settings, None, true);
-
-                // Footer at the bottom
-                ui.with_layout(egui::Layout::bottom_up(egui::Align::LEFT), |ui| {
-                    if self.job_running {
-                        ui.colored_label(egui::Color32::from_rgb(0xff, 0xd2, 0x3f), "● Working…");
-                        ui.add_space(6.0);
-                    }
-                    ui.label(
-                        egui::RichText::new(format!(
-                            "{:.1} GiB RAM free",
-                            self.memory.available_bytes as f64 / 1_073_741_824.0
-                        ))
-                        .size(11.0)
-                        .color(egui::Color32::from_rgb(0x6b, 0x77, 0x85)),
-                    );
-                    ui.label(
-                        egui::RichText::new(format!("v{}", compiled_version()))
-                            .size(11.0)
-                            .color(egui::Color32::from_rgb(0x6b, 0x77, 0x85)),
-                    );
-                });
-            });
-    }
-
-    fn nav_button(&mut self, ui: &mut egui::Ui, page: Page, status: Option<bool>, enabled: bool) {
-        let selected = self.current_page == page;
-        let height = 36.0;
-        let sense = if enabled {
-            egui::Sense::click()
-        } else {
-            egui::Sense::hover()
-        };
-        let (rect, resp) = ui.allocate_exact_size(egui::vec2(ui.available_width(), height), sense);
-        let painter = ui.painter();
-        let bg = if selected {
-            egui::Color32::from_rgba_unmultiplied(0x2d, 0xa3, 0xf6, 38)
-        } else if enabled && resp.hovered() {
-            egui::Color32::from_rgb(0x1c, 0x22, 0x2b)
-        } else {
-            egui::Color32::TRANSPARENT
-        };
-        painter.rect_filled(rect, egui::CornerRadius::same(8), bg);
-        if selected {
-            // Left accent bar in USB blue.
-            let bar = egui::Rect::from_min_size(
-                rect.min + egui::vec2(0.0, 6.0),
-                egui::vec2(3.0, rect.height() - 12.0),
-            );
-            painter.rect_filled(
-                bar,
-                egui::CornerRadius::same(2),
-                egui::Color32::from_rgb(0x2d, 0xa3, 0xf6),
-            );
-        }
-        let text_color = if !enabled {
-            egui::Color32::from_rgb(0x4a, 0x53, 0x60)
-        } else if selected {
-            egui::Color32::from_rgb(0xe6, 0xed, 0xf3)
-        } else {
-            egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)
-        };
-        painter.text(
-            rect.left_center() + egui::vec2(14.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            page.icon(),
-            egui::FontId::proportional(15.0),
-            text_color,
-        );
-        painter.text(
-            rect.left_center() + egui::vec2(38.0, 0.0),
-            egui::Align2::LEFT_CENTER,
-            page.label(),
-            egui::FontId::proportional(14.0),
-            text_color,
-        );
-        if !enabled {
-            painter.text(
-                rect.right_center() - egui::vec2(14.0, 0.0),
-                egui::Align2::CENTER_CENTER,
-                "🔒",
-                egui::FontId::proportional(12.0),
-                egui::Color32::from_rgb(0x4a, 0x53, 0x60),
-            );
-            resp.on_hover_text("Locked — complete the previous step first.");
-            return;
-        }
-        if let Some(ok) = status {
-            let color = if ok {
-                egui::Color32::from_rgb(0x4c, 0xaf, 0x50)
-            } else {
-                egui::Color32::from_rgb(0xff, 0xd2, 0x3f)
-            };
-            painter.circle_filled(rect.right_center() - egui::vec2(14.0, 0.0), 4.0, color);
-        }
-        if resp.clicked() {
-            self.current_page = page;
-        }
-    }
-
-    fn render_log_panel(&mut self, ui: &mut egui::Ui) {
-        egui::Panel::bottom("log")
-            .resizable(true)
-            .default_size(180.0)
-            .frame(
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(0x0a, 0x0d, 0x12))
-                    .stroke(egui::Stroke::new(
-                        1.0_f32,
-                        egui::Color32::from_rgb(0x2a, 0x31, 0x3c),
-                    ))
-                    .inner_margin(egui::Margin::symmetric(16, 10)),
-            )
-            .show_inside(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("⌨  Log")
-                            .strong()
-                            .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                    );
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui.small_button("Clear").clicked() {
-                            self.output.clear();
-                        }
-                    });
-                });
-                ui.add_space(4.0);
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .stick_to_bottom(true)
-                    .show(ui, |ui| {
-                        for line in &self.output {
-                            ui.label(
-                                egui::RichText::new(line)
-                                    .monospace()
-                                    .color(egui::Color32::from_rgb(0xc8, 0xd0, 0xda)),
-                            );
-                        }
-                    });
-            });
-    }
-
-    fn render_main(&mut self, ui: &mut egui::Ui) {
-        egui::CentralPanel::default()
-            .frame(
-                egui::Frame::new()
-                    .fill(egui::Color32::from_rgb(0x0d, 0x11, 0x17))
-                    .inner_margin(egui::Margin::symmetric(28, 22)),
-            )
-            .show_inside(ui, |ui| {
-                // Page header
-                let (title, subtitle): (&str, String) = match self.current_page {
-                    Page::Home => ("Home", "Launch USBuddy and see what's ready.".into()),
-                    Page::Setup => (
-                        "Setup",
-                        "Pick your USB drive and install the engine.".into(),
-                    ),
-                    Page::Models => (
-                        "Models",
-                        "Browse the catalog and download what you want.".into(),
-                    ),
-                    Page::Voice => (
-                        "Voice (STT & TTS)",
-                        "Install Whistle, whisper.cpp, Piper, and Kokoro (sherpa-onnx) for Chat mic input, Home Assistant Assist, and Mimir meetings.".into(),
-                    ),
-                    Page::Settings => {
-                        ("Settings", "Catalog source and license preferences.".into())
-                    }
-                };
-                ui.label(
-                    egui::RichText::new(title)
-                        .size(24.0)
-                        .strong()
-                        .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
-                );
-                ui.label(
-                    egui::RichText::new(subtitle)
-                        .size(13.0)
-                        .color(egui::Color32::from_rgb(0x6b, 0x77, 0x85)),
-                );
-                ui.add_space(20.0);
-
-                egui::ScrollArea::vertical()
-                    .auto_shrink([false, false])
-                    .show(ui, |ui| match self.current_page {
-                        Page::Home => self.render_page_home(ui),
-                        Page::Setup => self.render_page_setup(ui),
-                        Page::Models => self.render_page_models(ui),
-                        Page::Voice => self.render_page_voice(ui),
-                        Page::Settings => self.render_page_settings(ui),
-                    });
-            });
-    }
-
-    fn render_page_home(&mut self, ui: &mut egui::Ui) {
-        self.render_launch_card(ui);
-    }
-
-    fn render_page_setup(&mut self, ui: &mut egui::Ui) {
-        self.render_update_banner(ui);
-        self.render_drive_card(ui);
-        ui.add_space(14.0);
-        self.render_profile_card(ui);
-        ui.add_space(14.0);
-        self.render_engine_progress_card(ui);
-        self.render_engine_card(ui);
-    }
-
-    fn render_profile_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, "Installation Mode", |ui| {
-            ui.add(
-                egui::Label::new(
-                    egui::RichText::new(
-                        "Choose what this USB stick is built for. Sets smart defaults across Models, Voice, and Launch.",
-                    )
-                    .size(12.5)
-                    .color(egui::Color32::from_rgb(0x8b, 0x94, 0x9e)),
-                )
-                .wrap(),
-            );
-            ui.add_space(6.0);
-
-            let avail = ui.available_width();
-            let cols = if avail >= 560.0 { 2 } else { 1 };
-            let col_w = if cols == 2 {
-                ((avail - 12.0) / 2.0 - 24.0).max(200.0)
-            } else {
-                (avail - 24.0).max(200.0)
-            };
-
-            egui::Grid::new("install-mode-grid")
-                .num_columns(cols)
-                .spacing([12.0, 10.0])
-                .show(ui, |ui| {
-                    for (idx, prof) in DriveProfile::ALL.iter().copied().enumerate() {
-                        let selected = self.drive_profile == prof;
-                        let fill = if selected {
-                            egui::Color32::from_rgb(0x16, 0x2b, 0x42)
-                        } else {
-                            egui::Color32::from_rgb(0x12, 0x16, 0x1d)
-                        };
-                        let stroke = if selected {
-                            egui::Stroke::new(1.5_f32, egui::Color32::from_rgb(0x2d, 0xa3, 0xf6))
-                        } else {
-                            egui::Stroke::new(1.0_f32, egui::Color32::from_rgb(0x2a, 0x31, 0x3c))
-                        };
-                        let frame_resp = egui::Frame::new()
-                            .fill(fill)
-                            .stroke(stroke)
-                            .corner_radius(egui::CornerRadius::same(10))
-                            .inner_margin(egui::Margin::same(11))
-                            .show(ui, |ui| {
-                                ui.set_width(col_w);
-                                let title = if selected {
-                                    format!("● {}", prof.label())
-                                } else {
-                                    prof.label().to_string()
-                                };
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(title).size(13.5).strong().color(
-                                            if selected {
-                                                egui::Color32::from_rgb(0x58, 0xa6, 0xff)
-                                            } else {
-                                                egui::Color32::from_rgb(0xe6, 0xed, 0xf3)
-                                            },
-                                        ),
-                                    )
-                                    .wrap(),
-                                );
-                                ui.add_space(3.0);
-                                ui.add(
-                                    egui::Label::new(
-                                        egui::RichText::new(prof.summary())
-                                            .size(11.5)
-                                            .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                                    )
-                                    .wrap(),
-                                );
-                            });
-
-                        let click = ui.interact(
-                            frame_resp.response.rect,
-                            egui::Id::new(("mode-card", prof.id())),
-                            egui::Sense::click(),
-                        );
-                        if click.clicked() {
-                            self.drive_profile = prof;
-                            match prof {
-                                DriveProfile::HomeAssistant => {
-                                    self.voice_target =
-                                        VoiceTargetChoice::Single(EngineTarget::LINUX_ARM64);
-                                    self.ram_preview = RamPreviewTarget::Pi4_4Gb;
-                                    self.model_category = ModelCategoryFilter::FitsTarget;
-                                }
-                                DriveProfile::ChatOnTheGo | DriveProfile::MimirMeetings => {
-                                    self.ram_preview = RamPreviewTarget::ThisHost;
-                                    self.model_category = ModelCategoryFilter::All;
-                                    self.voice_target = VoiceTargetChoice::Single(
-                                        EngineTarget::current_host()
-                                            .unwrap_or(EngineTarget::MACOS_ARM64),
-                                    );
-                                }
-                                DriveProfile::AllInOne => {
-                                    self.ram_preview = RamPreviewTarget::ThisHost;
-                                    self.model_category = ModelCategoryFilter::All;
-                                    self.voice_target = VoiceTargetChoice::AllPlatforms;
-                                }
-                            }
-                            if let Some(layout) = self.layout().cloned() {
-                                match DriveProfileConfig::for_profile(prof).save(&layout) {
-                                    Ok(()) => self.log(format!(
-                                        "✓ Installation mode set to {} ({})",
-                                        prof.label(),
-                                        prof.summary()
-                                    )),
-                                    Err(e) => {
-                                        self.log(format!("✗ Could not save drive profile: {e}"))
-                                    }
-                                }
-                            }
-                        }
-                        if cols == 1 || idx % 2 == 1 {
-                            ui.end_row();
-                        }
-                    }
-                });
-
-            if self.drive_profile.is_experimental() {
-                ui.add_space(6.0);
-                ui.add(
-                    egui::Label::new(
-                        egui::RichText::new(
-                            "⚠ Experimental: Home Assistant headless + Wyoming voice + Needle 3 routing are undergoing live Raspberry Pi / HAOS testing.",
-                        )
-                        .size(12.0)
-                        .color(egui::Color32::from_rgb(0xff, 0xd2, 0x3f)),
-                    )
-                    .wrap(),
-                );
-            }
-        });
-    }
-
-    fn spawn_voice_job<F>(&mut self, label: &str, work: F)
-    where
-        F: FnOnce(mpsc::Sender<Job>, Arc<Mutex<Option<EngineJobProgress>>>) + Send + 'static,
-    {
-        if self.job_running {
-            self.log("[busy] previous job still running");
-            return;
-        }
-        let prog = self.engine_progress.clone();
-        *prog.lock().unwrap() = Some(EngineJobProgress {
-            label: label.to_string(),
-            ..Default::default()
-        });
-        let label_owned = label.to_string();
-        self.spawn_blocking(&label_owned, move |tx| {
-            work(tx, prog.clone());
-            *prog.lock().unwrap() = None;
-        });
-    }
-
-    fn render_page_voice(&mut self, ui: &mut egui::Ui) {
+    /// One-click portable setup: copies this host's local runtime first, then
+    /// runs a single chained background job that installs `llama.cpp` engines
+    /// for all 6 platforms and fetches cross-platform runtimes from GitHub
+    /// releases (so there is never a `[busy]` collision between two jobs).
+    fn action_setup_portable(&mut self) {
         let Some(layout) = self.layout().cloned() else {
-            card(ui, "Voice & Tool Router", |ui| {
-                ui.label(
-                    egui::RichText::new(
-                        "Select and initialise a USB drive on Step 1 · Setup first.",
-                    )
-                    .italics()
-                    .weak(),
-                );
-            });
+            self.log("[error] pick a drive first");
             return;
-        };
-        let version = layout
-            .read_current()
-            .map(|c| c.active)
-            .unwrap_or_else(|_| compiled_version().to_string());
-
-        // Live determinate progress bar whenever any voice engine or model download is running.
-        self.render_engine_progress_card(ui);
-
-        let status_target = self.voice_target.status_target();
-        let statuses = voice_engine_statuses(&layout, &version, status_target);
-        let installed = installed_voice_models(&layout);
-
-        // Card 1: Target platform + one-click recommended voice stack
-        card(ui, "1. Target Platform & Quick Stack", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Target:").strong());
-                for t in EngineTarget::ALL {
-                    let choice = VoiceTargetChoice::Single(t);
-                    let label = if Some(t) == EngineTarget::current_host() {
-                        format!("{} (this host)", t.dir_name())
-                    } else if t == EngineTarget::LINUX_ARM64 {
-                        "linux-arm64 (Raspberry Pi)".to_string()
-                    } else {
-                        t.dir_name()
-                    };
-                    if ui
-                        .selectable_label(self.voice_target == choice, label)
-                        .clicked()
-                    {
-                        self.voice_target = choice;
-                    }
-                }
-                if ui
-                    .selectable_label(
-                        self.voice_target == VoiceTargetChoice::AllPlatforms,
-                        "All 6 Platforms (Portable)",
-                    )
-                    .clicked()
-                {
-                    self.voice_target = VoiceTargetChoice::AllPlatforms;
-                }
-            });
-
-            ui.add_space(6.0);
-            let rec_models = self.drive_profile.recommended_voice_models();
-            let rec_bytes: u64 = rec_models
-                .iter()
-                .filter_map(|id| curated_voice_models().iter().find(|m| m.id == *id))
-                .map(|m| m.size_bytes)
-                .sum();
-            let rec_summary = rec_models.join(" + ");
-            ui.label(
-                egui::RichText::new(format!(
-                    "Recommended for {}: {} ({} weights + native engines for {})",
-                    self.drive_profile.label(),
-                    rec_summary,
-                    format_bytes(rec_bytes),
-                    self.voice_target.label(),
-                ))
-                .size(12.5)
-                .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-            );
-            ui.add_space(6.0);
-
-            let cta_text = format!(
-                "⬇  Install Recommended Voice Stack ({})",
-                self.voice_target.label()
-            );
-            let cta = egui::Button::new(
-                egui::RichText::new(cta_text)
-                    .strong()
-                    .color(egui::Color32::WHITE),
-            )
-            .fill(egui::Color32::from_rgb(0x2d, 0xa3, 0xf6))
-            .min_size(egui::vec2(320.0, 34.0))
-            .corner_radius(egui::CornerRadius::same(8));
-
-            if ui.add_enabled(!self.job_running, cta).clicked() {
-                let prof = self.drive_profile;
-                let targets = self.voice_target.resolve();
-                let ver = version.clone();
-                let lay = layout.clone();
-                let label = format!("Installing {} voice stack", prof.label());
-                self.spawn_voice_job(&label, move |tx, prog| {
-                    let engines = prof.recommended_voice_engines();
-                    let models = prof.recommended_voice_models();
-                    let total_steps = engines.len() * targets.len() + models.len();
-                    let mut step = 0usize;
-
-                    for &eng in engines {
-                        for &target in &targets {
-                            step += 1;
-                            if !eng.supports_target(target) {
-                                continue;
-                            }
-                            let asset_name = format!("{} ({})", eng.id(), target.dir_name());
-                            {
-                                let mut g = prog.lock().unwrap();
-                                if let Some(p) = g.as_mut() {
-                                    p.asset_idx = step;
-                                    p.asset_total = total_steps;
-                                    p.current_asset = asset_name.clone();
-                                    p.bytes_done = 0;
-                                    p.bytes_total = None;
-                                }
-                            }
-                            let _ = tx.send(Job::Log(format!("Installing {asset_name} …")));
-                            let prog_cb = prog.clone();
-                            match install_voice_engine_with_progress(
-                                &lay,
-                                &ver,
-                                eng,
-                                target,
-                                move |dp| {
-                                    if let Some(p) = prog_cb.lock().unwrap().as_mut() {
-                                        p.bytes_done = dp.bytes_done;
-                                        p.bytes_total = dp.bytes_total;
-                                    }
-                                },
-                            ) {
-                                Ok(p) => {
-                                    let _ = tx.send(Job::Log(format!(
-                                        "✓ Installed {asset_name} -> {}",
-                                        p.display()
-                                    )));
-                                }
-                                Err(e) => {
-                                    let _ = tx.send(Job::Log(format!(
-                                        "✗ Failed installing {asset_name}: {e}"
-                                    )));
-                                }
-                            }
-                        }
-                    }
-
-                    for &mid in models {
-                        step += 1;
-                        {
-                            let mut g = prog.lock().unwrap();
-                            if let Some(p) = g.as_mut() {
-                                p.asset_idx = step;
-                                p.asset_total = total_steps;
-                                p.current_asset = mid.to_string();
-                                p.bytes_done = 0;
-                                p.bytes_total = None;
-                            }
-                        }
-                        let _ = tx.send(Job::Log(format!("Downloading voice model '{mid}' …")));
-                        let prog_cb = prog.clone();
-                        match download_voice_model_with_progress(&lay, mid, move |dp| {
-                            if let Some(p) = prog_cb.lock().unwrap().as_mut() {
-                                p.bytes_done = dp.bytes_done;
-                                p.bytes_total = dp.bytes_total;
-                            }
-                        }) {
-                            Ok(p) => {
-                                let _ = tx.send(Job::Log(format!(
-                                    "✓ Verified & installed '{mid}' -> {}",
-                                    p.display()
-                                )));
-                            }
-                            Err(e) => {
-                                let _ =
-                                    tx.send(Job::Log(format!("✗ Failed downloading '{mid}': {e}")));
-                            }
-                        }
-                    }
-                });
-            }
-        });
-
-        ui.add_space(14.0);
-
-        // Card 2: Voice & Tool Engines (3 compact columns guaranteed to fit at 860px+)
-        let engines_title = format!("2. Voice & Tool Engines ({})", status_target.dir_name());
-        let mut engine_to_install: Option<VoiceEngineKind> = None;
-        card(ui, &engines_title, |ui| {
-            let name_w = (ui.available_width() - 220.0).max(200.0);
-            egui::Grid::new("voice-engines-grid")
-                .num_columns(3)
-                .striped(true)
-                .spacing([12.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Engine").strong());
-                    ui.label(egui::RichText::new("Status").strong());
-                    ui.label(egui::RichText::new("Action").strong());
-                    ui.end_row();
-
-                    for st in &statuses {
-                        let powers = match st.engine {
-                            VoiceEngineKind::Whistle => "Whistle STT + Needle 3 Tool Router",
-                            VoiceEngineKind::WhisperCpp => "GGML Whisper (Tiny → Large-v3 Turbo)",
-                            VoiceEngineKind::Piper => "Piper Neural ONNX Voices",
-                            VoiceEngineKind::SherpaOnnx => {
-                                "Kokoro TTS + Moonshine / SenseVoice STT"
-                            }
-                        };
-                        ui.vertical(|ui| {
-                            ui.set_max_width(name_w);
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(st.engine.id()).strong())
-                                    .wrap(),
-                            );
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(powers)
-                                        .size(11.5)
-                                        .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                                )
-                                .wrap(),
-                            );
-                        });
-                        if st.installed {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
-                                "● Installed",
-                            );
-                        } else if !st.supported {
-                            ui.colored_label(egui::Color32::from_rgb(0x6b, 0x77, 0x85), "○ N/A");
-                        } else {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(0x9a, 0xa5, 0xb4),
-                                "○ Missing",
-                            );
-                        }
-                        if st.supported || self.voice_target == VoiceTargetChoice::AllPlatforms {
-                            let btn_label = if st.installed {
-                                "Reinstall"
-                            } else {
-                                "⬇ Install"
-                            };
-                            if ui
-                                .add_enabled(!self.job_running, egui::Button::new(btn_label))
-                                .clicked()
-                            {
-                                engine_to_install = Some(st.engine);
-                            }
-                        } else {
-                            ui.label(egui::RichText::new("—").weak());
-                        }
-                        ui.end_row();
-                    }
-                });
-        });
-
-        if let Some(eng) = engine_to_install {
-            let targets = self.voice_target.resolve();
-            let ver = version.clone();
-            let lay = layout.clone();
-            let label = format!("Installing {} ({})", eng.id(), self.voice_target.label());
-            self.spawn_voice_job(&label, move |tx, prog| {
-                let valid: Vec<EngineTarget> = targets
-                    .into_iter()
-                    .filter(|t| eng.supports_target(*t))
-                    .collect();
-                let total = valid.len();
-                for (i, target) in valid.into_iter().enumerate() {
-                    let asset_name = format!("{} ({})", eng.id(), target.dir_name());
-                    {
-                        let mut g = prog.lock().unwrap();
-                        if let Some(p) = g.as_mut() {
-                            p.asset_idx = i + 1;
-                            p.asset_total = total;
-                            p.current_asset = asset_name.clone();
-                            p.bytes_done = 0;
-                            p.bytes_total = None;
-                        }
-                    }
-                    let prog_cb = prog.clone();
-                    match install_voice_engine_with_progress(&lay, &ver, eng, target, move |dp| {
-                        if let Some(p) = prog_cb.lock().unwrap().as_mut() {
-                            p.bytes_done = dp.bytes_done;
-                            p.bytes_total = dp.bytes_total;
-                        }
-                    }) {
-                        Ok(p) => {
-                            let _ = tx.send(Job::Log(format!(
-                                "✓ Installed {asset_name} -> {}",
-                                p.display()
-                            )));
-                        }
-                        Err(e) => {
-                            let _ =
-                                tx.send(Job::Log(format!("✗ Failed installing {asset_name}: {e}")));
-                        }
-                    }
-                }
-            });
-        }
-
-        ui.add_space(14.0);
-
-        // Card 3: Voice & Tool-Router Models (filterable 5-column grid + auto-engine install + Set Active)
-        let mut model_to_download: Option<(String, VoiceEngineKind, bool)> = None;
-        let mut model_to_remove: Option<String> = None;
-        let mut set_active_stt: Option<String> = None;
-        let mut set_active_tts: Option<String> = None;
-
-        card(ui, "3. Models — STT, Tool Router & TTS", |ui| {
-            ui.horizontal_wrapped(|ui| {
-                for f in VoiceRoleFilter::ALL {
-                    if ui
-                        .selectable_label(self.voice_role_filter == f, f.label())
-                        .clicked()
-                    {
-                        self.voice_role_filter = f;
-                    }
-                }
-            });
-            ui.add_space(6.0);
-
-            let model_col_w = (ui.available_width() - 310.0).max(190.0);
-            egui::Grid::new("voice-models-grid")
-                .num_columns(4)
-                .striped(true)
-                .spacing([10.0, 8.0])
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Model").strong());
-                    ui.label(egui::RichText::new("Role").strong());
-                    ui.label(egui::RichText::new("Size").strong());
-                    ui.label(egui::RichText::new("Action").strong());
-                    ui.end_row();
-
-                    for spec in curated_voice_models()
-                        .iter()
-                        .filter(|s| self.voice_role_filter.matches(s.role))
-                    {
-                        let is_installed = installed.iter().any(|m| m.id == spec.id);
-                        let eng_ready = statuses
-                            .iter()
-                            .any(|s| s.engine == spec.engine && s.installed);
-
-                        ui.vertical(|ui| {
-                            ui.set_max_width(model_col_w);
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(spec.display_name).strong())
-                                    .wrap(),
-                            )
-                            .on_hover_text(format!(
-                                "{}\nLicense: {} · Languages: {}",
-                                spec.summary,
-                                spec.license,
-                                spec.languages.join(", ")
-                            ));
-                            let eng_note = if eng_ready {
-                                format!("✓ {} ready", spec.engine.id())
-                            } else {
-                                format!("auto-installs {}", spec.engine.id())
-                            };
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(format!("{} · {}", eng_note, spec.license))
-                                        .size(11.0)
-                                        .color(if eng_ready {
-                                            egui::Color32::from_rgb(0x8b, 0x94, 0x9e)
-                                        } else {
-                                            egui::Color32::from_rgb(0xff, 0xb3, 0x00)
-                                        }),
-                                )
-                                .wrap(),
-                            );
-                        });
-
-                        let (role_txt, role_col) = match spec.role {
-                            VoiceRole::Stt => ("STT", egui::Color32::from_rgb(0x58, 0xa6, 0xff)),
-                            VoiceRole::ToolRouter => {
-                                ("Tool", egui::Color32::from_rgb(0xd2, 0xa8, 0xff))
-                            }
-                            VoiceRole::Tts => ("TTS", egui::Color32::from_rgb(0x56, 0xd3, 0x64)),
-                        };
-                        ui.colored_label(role_col, role_txt);
-                        ui.label(format_bytes(spec.size_bytes));
-
-                        ui.horizontal(|ui| {
-                            if is_installed {
-                                let is_active = match spec.role {
-                                    VoiceRole::Stt => {
-                                        self.voice_prefs.active_stt_model.as_deref()
-                                            == Some(spec.id)
-                                    }
-                                    VoiceRole::Tts => {
-                                        self.voice_prefs.active_tts_model.as_deref()
-                                            == Some(spec.id)
-                                    }
-                                    VoiceRole::ToolRouter => self.voice_prefs.needle_fast_path,
-                                };
-                                if is_active {
-                                    ui.colored_label(
-                                        egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
-                                        "● Active",
-                                    );
-                                } else {
-                                    match spec.role {
-                                        VoiceRole::Stt => {
-                                            if ui.small_button("Use").clicked() {
-                                                set_active_stt = Some(spec.id.to_string());
-                                            }
-                                        }
-                                        VoiceRole::Tts => {
-                                            if ui.small_button("Use").clicked() {
-                                                set_active_tts = Some(spec.id.to_string());
-                                            }
-                                        }
-                                        VoiceRole::ToolRouter => {
-                                            ui.colored_label(
-                                                egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
-                                                "Ready",
-                                            );
-                                        }
-                                    }
-                                }
-                                if ui
-                                    .add_enabled(!self.job_running, egui::Button::new("✕").small())
-                                    .on_hover_text("Remove")
-                                    .clicked()
-                                {
-                                    model_to_remove = Some(spec.id.to_string());
-                                }
-                            } else if ui
-                                .add_enabled(!self.job_running, egui::Button::new("⬇ Download"))
-                                .on_hover_text(if eng_ready {
-                                    "Download and SHA256-verify model"
-                                } else {
-                                    "Auto-installs required engine first, then downloads model"
-                                })
-                                .clicked()
-                            {
-                                model_to_download =
-                                    Some((spec.id.to_string(), spec.engine, !eng_ready));
-                            }
-                        });
-                        ui.end_row();
-                    }
-                });
-        });
-
-        if let Some(id) = set_active_stt {
-            self.voice_prefs.active_stt_model = Some(id.clone());
-            match self.voice_prefs.save(&layout) {
-                Ok(()) => self.log(format!("✓ Active STT set to '{id}'")),
-                Err(e) => self.log(format!("✗ Save voice prefs failed: {e}")),
-            }
-        }
-        if let Some(id) = set_active_tts {
-            self.voice_prefs.active_tts_model = Some(id.clone());
-            match self.voice_prefs.save(&layout) {
-                Ok(()) => self.log(format!("✓ Active TTS set to '{id}'")),
-                Err(e) => self.log(format!("✗ Save voice prefs failed: {e}")),
-            }
-        }
-        if let Some(id) = model_to_remove {
-            match remove_voice_model(&layout, &id) {
-                Ok(_) => self.log(format!("Removed voice model '{id}'")),
-                Err(e) => self.log(format!("✗ Remove failed: {e}")),
-            }
-        }
-        if let Some((mid, eng, needs_engine)) = model_to_download {
-            let targets = self.voice_target.resolve();
-            let ver = version.clone();
-            let lay = layout.clone();
-            let label = if needs_engine {
-                format!("Installing {} engine + {}", eng.id(), mid)
-            } else {
-                format!("Downloading {mid}")
-            };
-            self.spawn_voice_job(&label, move |tx, prog| {
-                let engine_targets: Vec<EngineTarget> = if needs_engine {
-                    targets
-                        .into_iter()
-                        .filter(|t| eng.supports_target(*t))
-                        .collect()
-                } else {
-                    Vec::new()
-                };
-                let total = engine_targets.len() + 1;
-                let mut idx = 0usize;
-                for target in engine_targets {
-                    idx += 1;
-                    let asset = format!("{} ({})", eng.id(), target.dir_name());
-                    {
-                        let mut g = prog.lock().unwrap();
-                        if let Some(p) = g.as_mut() {
-                            p.asset_idx = idx;
-                            p.asset_total = total;
-                            p.current_asset = asset.clone();
-                            p.bytes_done = 0;
-                            p.bytes_total = None;
-                        }
-                    }
-                    let prog_cb = prog.clone();
-                    if let Err(e) =
-                        install_voice_engine_with_progress(&lay, &ver, eng, target, move |dp| {
-                            if let Some(p) = prog_cb.lock().unwrap().as_mut() {
-                                p.bytes_done = dp.bytes_done;
-                                p.bytes_total = dp.bytes_total;
-                            }
-                        })
-                    {
-                        let _ = tx.send(Job::Log(format!("✗ Failed installing {asset}: {e}")));
-                    } else {
-                        let _ = tx.send(Job::Log(format!("✓ Installed {asset}")));
-                    }
-                }
-                idx += 1;
-                {
-                    let mut g = prog.lock().unwrap();
-                    if let Some(p) = g.as_mut() {
-                        p.asset_idx = idx;
-                        p.asset_total = total;
-                        p.current_asset = mid.clone();
-                        p.bytes_done = 0;
-                        p.bytes_total = None;
-                    }
-                }
-                let prog_cb = prog.clone();
-                match download_voice_model_with_progress(&lay, &mid, move |dp| {
-                    if let Some(p) = prog_cb.lock().unwrap().as_mut() {
-                        p.bytes_done = dp.bytes_done;
-                        p.bytes_total = dp.bytes_total;
-                    }
-                }) {
-                    Ok(p) => {
-                        let _ = tx.send(Job::Log(format!(
-                            "✓ Verified & installed '{mid}' -> {}",
-                            p.display()
-                        )));
-                    }
-                    Err(e) => {
-                        let _ = tx.send(Job::Log(format!("✗ Download '{mid}' failed: {e}")));
-                    }
-                }
-            });
-        }
-
-        ui.add_space(14.0);
-
-        // Card 4: Routing, Needle 3 & Whistle Biasing Preferences
-        card(ui, "4. Routing, Needle 3 & Whistle Preferences", |ui| {
-            let mut prefs_dirty = false;
-            if ui
-                .checkbox(
-                    &mut self.voice_prefs.needle_fast_path,
-                    "Needle 3 fast-path tool router (~30 ms CPU check before waking llama-server)",
-                )
-                .changed()
-            {
-                prefs_dirty = true;
-            }
-            ui.horizontal_wrapped(|ui| {
-                ui.label("After Home Assistant executes a tool:");
-                if ui
-                    .radio_value(
-                        &mut self.voice_prefs.needle_reply_mode,
-                        NeedleReplyMode::ChatLlm,
-                        "Loop into Chat LLM (natural spoken reply)",
-                    )
-                    .changed()
-                {
-                    prefs_dirty = true;
-                }
-                if ui
-                    .radio_value(
-                        &mut self.voice_prefs.needle_reply_mode,
-                        NeedleReplyMode::FastConfirm,
-                        "Instant confirm (4 GB Pi — no LLM wake-up)",
-                    )
-                    .changed()
-                {
-                    prefs_dirty = true;
-                }
-            });
-            ui.add_space(4.0);
-            ui.label("Whistle keyword biasing (comma-separated room & device names):");
-            ui.horizontal(|ui| {
-                let input_w = (ui.available_width() - 90.0).max(160.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.voice_keywords_input)
-                        .hint_text("kitchen lights, living room fan, office lamp")
-                        .desired_width(input_w),
-                );
-                if ui.button("Save").clicked() {
-                    self.voice_prefs.whistle_keywords = self
-                        .voice_keywords_input
-                        .split(',')
-                        .map(|s| s.trim().to_string())
-                        .filter(|s| !s.is_empty())
-                        .collect();
-                    prefs_dirty = true;
-                }
-            });
-            ui.label(
-                egui::RichText::new(format!(
-                    "Home Assistant Wyoming ports: STT tcp :{}  ·  TTS tcp :{}  (saved in .usbuddy/voice-prefs.toml)",
-                    self.voice_prefs.wyoming_stt_port, self.voice_prefs.wyoming_tts_port
-                ))
-                .size(11.5)
-                .color(egui::Color32::from_rgb(0x6b, 0x77, 0x85)),
-            );
-            if prefs_dirty {
-                match self.voice_prefs.save(&layout) {
-                    Ok(()) => self.log("✓ Saved .usbuddy/voice-prefs.toml"),
-                    Err(e) => self.log(format!("✗ Could not save voice prefs: {e}")),
-                }
-            }
-        });
-    }
-
-    /// Some((active, newer)) when the drive's active version is older than
-    /// this installer's compiled version.
-    fn drive_update_available(&self) -> Option<(String, String)> {
-        let current = self.layout()?.read_current().ok()?;
-        let active = Version::parse(&current.active).ok()?;
-        let ours = Version::parse(compiled_version()).ok()?;
-        (ours > active).then(|| (current.active, compiled_version().to_string()))
-    }
-
-    /// Yellow callout when the stick is behind this installer. One click
-    /// stages the new version and flips current.json atomically.
-    fn render_update_banner(&mut self, ui: &mut egui::Ui) {
-        let Some((active, newer)) = self.drive_update_available() else {
-            return;
-        };
-        egui::Frame::new()
-            .fill(egui::Color32::from_rgb(0x2a, 0x24, 0x12))
-            .stroke(egui::Stroke::new(
-                1.0_f32,
-                egui::Color32::from_rgb(0xff, 0xd2, 0x3f),
-            ))
-            .corner_radius(egui::CornerRadius::same(10))
-            .inner_margin(egui::Margin::same(14))
-            .show(ui, |ui| {
-                ui.horizontal(|ui| {
-                    ui.label(
-                        egui::RichText::new("⬆")
-                            .size(18.0)
-                            .color(egui::Color32::from_rgb(0xff, 0xd2, 0x3f)),
-                    );
-                    // Cap the text column so it wraps instead of running
-                    // under the right-aligned button.
-                    let text_width = (ui.available_width() - 200.0).max(200.0);
-                    ui.vertical(|ui| {
-                        ui.set_max_width(text_width);
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "Update available: drive is on {active}, this installer ships {newer}"
-                            ))
-                            .strong()
-                            .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
-                        );
-                        ui.label(
-                            egui::RichText::new(
-                                "Stages the new version next to the old one and switches over \
-                                 atomically — the previous version stays available for rollback.",
-                            )
-                            .size(12.0)
-                            .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                        );
-                    });
-                    ui.with_layout(egui::Layout::right_to_left(egui::Align::Center), |ui| {
-                        if ui
-                            .add_enabled(
-                                !self.job_running,
-                                egui::Button::new(
-                                    egui::RichText::new(format!("Update drive to {newer}"))
-                                        .color(egui::Color32::BLACK),
-                                )
-                                .fill(egui::Color32::from_rgb(0xff, 0xd2, 0x3f)),
-                            )
-                            .clicked()
-                        {
-                            self.action_install_runtime_host();
-                        }
-                    });
-                });
-            });
-        ui.add_space(14.0);
-    }
-
-    fn render_page_models(&mut self, ui: &mut egui::Ui) {
-        self.render_catalog_card(ui);
-        ui.add_space(14.0);
-        self.render_queue_card(ui);
-        self.render_models_card(ui);
-    }
-
-    /// Engine/runtime install progress bar. Hidden when no engine job is
-    /// in flight so it doesn't take screen real estate at rest.
-    fn render_engine_progress_card(&mut self, ui: &mut egui::Ui) {
-        let snapshot = self.engine_progress.lock().unwrap().clone();
-        let Some(prog) = snapshot else {
-            return;
-        };
-        card(ui, &prog.label, |ui| {
-            if prog.asset_total > 0 {
-                ui.label(
-                    egui::RichText::new(format!(
-                        "Asset {}/{}: {}",
-                        prog.asset_idx, prog.asset_total, prog.current_asset
-                    ))
-                    .color(egui::Color32::from_rgb(0xc8, 0xd0, 0xda)),
-                );
-            } else {
-                ui.label(
-                    egui::RichText::new("Preparing…")
-                        .italics()
-                        .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                );
-            }
-            let bar = match prog.percent() {
-                Some(p) => egui::ProgressBar::new(p).show_percentage().animate(true),
-                None => egui::ProgressBar::new(0.0)
-                    .text("downloading…")
-                    .animate(true),
-            };
-            ui.add(bar.desired_width(ui.available_width()));
-            let line = match prog.bytes_total {
-                Some(t) => format!("{} / {}", format_bytes(prog.bytes_done), format_bytes(t)),
-                None => format_bytes(prog.bytes_done),
-            };
-            ui.small(line);
-        });
-        ui.add_space(14.0);
-    }
-
-    /// Download queue panel. Always shown on the Models page so the user
-    /// can see what's queued, what's downloading, and what failed. Hidden
-    /// (collapsed to nothing) when the queue is empty.
-    fn render_queue_card(&mut self, ui: &mut egui::Ui) {
-        let items = self.queue.snapshot();
-        if items.is_empty() {
-            return;
-        }
-        let active_count = items
-            .iter()
-            .filter(|i| matches!(i.status, QueueStatus::Running | QueueStatus::Pending))
-            .count();
-        let title = if active_count > 0 {
-            format!(
-                "Download queue ({} active / {} total)",
-                active_count,
-                items.len()
-            )
-        } else {
-            format!("Download queue ({} finished)", items.len())
-        };
-        card(ui, &title, |ui| {
-            let mut to_cancel: Option<u64> = None;
-            let mut clear_finished = false;
-
-            let streams = self.queue.max_concurrent();
-            let stream_label = if streams == 1 {
-                "1 stream".to_string()
-            } else {
-                format!("{streams} parallel streams")
-            };
-            let storage_note = match (&self.storage_profile, self.concurrency_mode) {
-                (Some(p), ConcurrencyMode::Auto) => {
-                    format!("{stream_label} (auto · {})", p.summary_badge())
-                }
-                (Some(p), ConcurrencyMode::Manual(_)) => {
-                    format!("{stream_label} (manual · {})", p.summary_badge())
-                }
-                (None, ConcurrencyMode::Auto) => format!("{stream_label} (probing drive…)"),
-                (None, ConcurrencyMode::Manual(_)) => format!("{stream_label} (manual)"),
-            };
-            let storage_tip = self
-                .storage_profile
-                .as_ref()
-                .map(|p| p.reason.clone())
-                .unwrap_or_else(|| {
-                    "Concurrency is automatically tuned to the target drive's write speed and host capability."
-                        .to_string()
-                });
-
-            ui.horizontal_wrapped(|ui| {
-                if ui.small_button("Clear finished").clicked() {
-                    clear_finished = true;
-                }
-                ui.separator();
-                ui.label(
-                    egui::RichText::new(storage_note)
-                        .size(11.5)
-                        .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                )
-                .on_hover_text(storage_tip);
-            });
-            ui.add_space(6.0);
-
-            for item in &items {
-                let (badge, badge_color) = match &item.status {
-                    QueueStatus::Pending => ("Queued", egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                    QueueStatus::Running => {
-                        ("Downloading", egui::Color32::from_rgb(0x2d, 0xa3, 0xf6))
-                    }
-                    QueueStatus::Done => ("Done", egui::Color32::from_rgb(0x4c, 0xaf, 0x50)),
-                    QueueStatus::Canceled => {
-                        ("Canceled", egui::Color32::from_rgb(0x9a, 0xa5, 0xb4))
-                    }
-                    QueueStatus::Failed(_) => ("Failed", egui::Color32::from_rgb(0xe5, 0x73, 0x73)),
-                };
-                ui.horizontal(|ui| {
-                    ui.colored_label(badge_color, egui::RichText::new(badge).strong());
-                    ui.label(
-                        egui::RichText::new(&item.label)
-                            .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
-                    );
-                    if matches!(item.status, QueueStatus::Pending | QueueStatus::Running)
-                        && ui.small_button("✕ cancel").clicked()
-                    {
-                        to_cancel = Some(item.id);
-                    }
-                });
-                let bar = match item.percent() {
-                    Some(p) => egui::ProgressBar::new(p).show_percentage(),
-                    None if matches!(item.status, QueueStatus::Running) => {
-                        egui::ProgressBar::new(0.0).text("starting…").animate(true)
-                    }
-                    None => egui::ProgressBar::new(0.0),
-                };
-                ui.add(bar.desired_width(ui.available_width()));
-                let detail = match (&item.status, item.bytes_total) {
-                    (QueueStatus::Failed(e), _) => e.clone(),
-                    (QueueStatus::Canceled, _) => {
-                        format!("canceled at {}", format_bytes(item.bytes_done))
-                    }
-                    (QueueStatus::Done, Some(t)) => format!("✓ {}", format_bytes(t)),
-                    (QueueStatus::Done, None) => format!("✓ {}", format_bytes(item.bytes_done)),
-                    (_, Some(total)) => {
-                        let mut s = format!(
-                            "{} / {}",
-                            format_bytes(item.bytes_done),
-                            format_bytes(total)
-                        );
-                        if let Some(rate) = item.bytes_per_sec() {
-                            s.push_str(&format!("  ·  {}/s", format_bytes(rate as u64)));
-                        }
-                        if let Some(eta) = item.eta_seconds() {
-                            s.push_str(&format!("  ·  ETA {}", format_duration_secs(eta)));
-                        }
-                        s
-                    }
-                    _ => format_bytes(item.bytes_done),
-                };
-                ui.small(detail);
-                ui.add_space(8.0);
-            }
-
-            if let Some(id) = to_cancel {
-                self.action_cancel_queue_item(id);
-            }
-            if clear_finished {
-                self.action_clear_finished_queue();
-            }
-        });
-        ui.add_space(14.0);
-    }
-
-    fn render_page_settings(&mut self, ui: &mut egui::Ui) {
-        // Inline settings (mirrors the modal). Keep the modal alive for
-        // people who hit the cog from the top, but this is the canonical
-        // home now.
-        card(ui, "Catalog source", |ui| {
-            ui.label("URL used by \"Fetch latest from network\".");
-            ui.add(egui::TextEdit::singleline(&mut self.catalog_url).desired_width(f32::INFINITY));
-        });
-        ui.add_space(14.0);
-        card(ui, "License acceptance scope", |ui| {
-            ui.radio_value(
-                &mut self.license_scope,
-                LicenseScope::All,
-                "All — accept any license up front",
-            );
-            ui.radio_value(
-                &mut self.license_scope,
-                LicenseScope::PermissiveOnly,
-                "Permissive only — auto-accept Apache/MIT/BSD; prompt for others",
-            );
-            ui.radio_value(
-                &mut self.license_scope,
-                LicenseScope::None,
-                "None — prompt for every model",
-            );
-            ui.add_space(6.0);
-            if ui.button("Save license prefs to drive").clicked() {
-                self.action_write_license();
-            }
-        });
-        ui.add_space(14.0);
-        card(ui, "Download concurrency", |ui| {
-            self.render_concurrency_controls(ui);
-        });
-    }
-
-    fn render_concurrency_controls(&mut self, ui: &mut egui::Ui) {
-        let mut changed = false;
-        let auto_label = match &self.storage_profile {
-            Some(p) => format!(
-                "Auto ({} — {})",
-                p.recommended_concurrency,
-                p.summary_badge()
-            ),
-            None => "Auto (probes selected drive)".to_string(),
-        };
-        if ui
-            .radio_value(
-                &mut self.concurrency_mode,
-                ConcurrencyMode::Auto,
-                auto_label,
-            )
-            .clicked()
-        {
-            changed = true;
-        }
-        ui.horizontal_wrapped(|ui| {
-            ui.label("Manual override:");
-            for n in 1..=MAX_DOWNLOAD_CONCURRENCY {
-                let label = if n == 1 {
-                    "1 (serial)".to_string()
-                } else {
-                    format!("{n} parallel")
-                };
-                if ui
-                    .selectable_label(self.concurrency_mode == ConcurrencyMode::Manual(n), label)
-                    .clicked()
-                {
-                    self.concurrency_mode = ConcurrencyMode::Manual(n);
-                    changed = true;
-                }
-            }
-        });
-        if changed {
-            self.apply_concurrency_mode();
-        }
-        if let Some(p) = &self.storage_profile {
-            ui.small(&p.reason);
-        } else {
-            ui.small(
-                "USB 2.0 / slow flash & HDDs stay serial (1) to avoid write thrashing; USB 3.0+ and SSDs scale up to 4 parallel streams.",
-            );
-        }
-        if self.layout().is_some() && ui.small_button("Re-probe target drive").clicked() {
-            self.maybe_probe_storage(true);
-        }
-    }
-
-    fn readiness(&self) -> Readiness {
-        let mut r = Readiness::default();
-        let Some(layout) = self.layout() else {
-            r.missing.push("Drive not picked".into());
-            return r;
         };
         let Ok(current) = layout.read_current() else {
-            r.missing
-                .push("Drive not initialised (click Initialise)".into());
-            return r;
+            self.log("[error] drive is not initialised — initialise the drive first");
+            return;
         };
-        r.drive_ok = true;
-        let host = EngineTarget::current_host();
-        let host_engine = host
-            .and_then(|h| self.engines.iter().find(|s| s.target == h))
-            .map(|s| s.installed)
-            .unwrap_or(false);
-        if host_engine {
-            r.engine_ok = true;
-        } else {
-            r.missing
-                .push("Engine for this host not installed (Engine card)".into());
-        }
-        let host_arch_dir = host.map(|h| h.dir_name());
-        let runtime_path = host_arch_dir.as_ref().map(|d| {
-            layout
-                .version_dir(&current.active)
-                .join("bin")
-                .join(d)
-                .join(if cfg!(windows) {
-                    "usbuddy-runtime.exe"
-                } else {
-                    "usbuddy-runtime"
-                })
+        self.action_install_runtime_host();
+        let drive_root = layout.root().to_path_buf();
+        let active = current.active.clone();
+        let tag = DEFAULT_LLAMA_TAG.to_string();
+        let base = DEFAULT_RUNTIME_RELEASE_BASE.to_string();
+        let label = "Installing portable engines & runtimes (all 6 platforms)".to_string();
+        let prog = self.engine_progress.clone();
+        *prog.lock().unwrap() = Some(EngineJobProgress {
+            label: label.clone(),
+            ..Default::default()
         });
-        if let Some(p) = runtime_path.as_ref() {
-            if p.exists() {
-                r.runtime_ok = true;
-            } else {
-                r.missing
-                    .push("USBuddy runtime for this host not installed (Engine card)".into());
-            }
-        }
-        let models = std::fs::read_dir(layout.models_dir())
-            .map(|rd| {
-                rd.filter_map(|e| e.ok())
-                    .filter(|e| {
-                        e.file_name()
-                            .to_str()
-                            .map(|n| n.ends_with(".gguf"))
-                            .unwrap_or(false)
-                    })
-                    .count()
-            })
-            .unwrap_or(0);
-        if models > 0 {
-            r.models_ok = true;
-            r.model_count = models;
-        } else {
-            r.missing
-                .push("No models downloaded yet (Models card)".into());
-        }
-        r.drive_root = Some(layout.root().to_path_buf());
-        r
-    }
-
-    fn render_launch_card(&mut self, ui: &mut egui::Ui) {
-        let ready = self.readiness();
-        let voice_models = self
-            .layout()
-            .map(installed_voice_models)
-            .unwrap_or_default();
-        let has_needle = voice_models.iter().any(|m| m.id == "needle3");
-        let models_or_needle_ok =
-            ready.models_ok || (self.drive_profile == DriveProfile::HomeAssistant && has_needle);
-        let all_ready =
-            ready.drive_ok && ready.engine_ok && ready.runtime_ok && models_or_needle_ok;
-
-        // Centered hero panel — adapts guidance to the chosen Installation Mode.
-        egui::Frame::new()
-            .fill(egui::Color32::from_rgb(0x1a, 0x1f, 0x28))
-            .stroke(egui::Stroke::new(
-                1.0_f32,
-                egui::Color32::from_rgb(0x2a, 0x31, 0x3c),
-            ))
-            .corner_radius(egui::CornerRadius::same(14))
-            .inner_margin(egui::Margin::same(32))
-            .show(ui, |ui| {
-                ui.vertical_centered(|ui| {
-                    if let Some(tex) = &self.mascot {
-                        ui.add(egui::Image::new(tex).fit_to_exact_size(egui::vec2(120.0, 120.0)));
-                        ui.add_space(8.0);
+        let prog_for_cb = prog.clone();
+        self.spawn_blocking(&label, move |tx| {
+            let layout = DriveLayout::new(drive_root);
+            let log_tx = tx.clone();
+            let prog_eng = prog_for_cb.clone();
+            let eng_res = install_engines_with_asset_progress(
+                &layout,
+                &active,
+                &EngineSelection::AllPlatforms,
+                &tag,
+                move |line| {
+                    let _ = log_tx.send(Job::Log(line));
+                },
+                move |AssetProgress {
+                          name,
+                          idx,
+                          total,
+                          bytes_done,
+                          bytes_total,
+                      }| {
+                    if let Some(ep) = prog_eng.lock().unwrap().as_mut() {
+                        ep.current_asset = format!("Engine: {name}");
+                        ep.asset_idx = idx;
+                        ep.asset_total = total;
+                        ep.bytes_done = bytes_done;
+                        ep.bytes_total = bytes_total;
                     }
-                    ui.colored_label(
-                        egui::Color32::from_rgb(0x58, 0xa6, 0xff),
-                        egui::RichText::new(self.drive_profile.label())
-                            .size(12.5)
-                            .strong(),
-                    );
-                    ui.add_space(4.0);
-                    if all_ready {
-                        ui.label(
-                            egui::RichText::new("Ready to go")
-                                .size(22.0)
-                                .strong()
-                                .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
-                        );
-                        ui.label(
-                            egui::RichText::new(format!(
-                                "{} LLM model(s) · {} voice/tool pack(s) on {}",
-                                ready.model_count,
-                                voice_models.len(),
-                                ready
-                                    .drive_root
-                                    .as_ref()
-                                    .map(|p| format_path(p))
-                                    .unwrap_or_default()
-                            ))
-                            .size(13.0)
-                            .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                        );
-                        ui.add_space(18.0);
-
-                        match self.drive_profile {
-                            DriveProfile::HomeAssistant => {
-                                ui.label(
-                                    egui::RichText::new("./USBuddy-HA.sh")
-                                        .monospace()
-                                        .size(16.0)
-                                        .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
-                                );
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Plug into your Raspberry Pi / Linux server and run ./USBuddy-HA.sh (or start the USBuddy HAOS Add-on).\n\
-                                         Home Assistant → Add Integration → Ollama (:8765) · Wyoming STT (:10300) · Wyoming TTS (:10200).",
-                                    )
-                                    .size(12.5)
-                                    .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                                );
-                            }
-                            DriveProfile::MimirMeetings => {
-                                ui.label(
-                                    egui::RichText::new(launcher_filename_for_host())
-                                        .monospace()
-                                        .size(16.0)
-                                        .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
-                                );
-                                ui.label(
-                                    egui::RichText::new(
-                                        "USBuddy × Mimir: record calls with `mimir start --tail`, then open USBuddy with the 'Mimir Meeting Notes' persona.",
-                                    )
-                                    .size(12.5)
-                                    .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                                );
-                            }
-                            DriveProfile::AllInOne => {
-                                ui.label(
-                                    egui::RichText::new(format!(
-                                        "{}   ·   ./USBuddy-HA.sh",
-                                        launcher_filename_for_host()
-                                    ))
-                                    .monospace()
-                                    .size(15.0)
-                                    .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
-                                );
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Double-click the desktop launcher for Chat + Mimir on a laptop, or run ./USBuddy-HA.sh headless on a Pi.",
-                                    )
-                                    .size(12.5)
-                                    .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                                );
-                            }
-                            DriveProfile::ChatOnTheGo => {
-                                ui.label(
-                                    egui::RichText::new(launcher_filename_for_host())
-                                        .monospace()
-                                        .size(16.0)
-                                        .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
-                                );
-                                ui.label(
-                                    egui::RichText::new(
-                                        "Double-click the launcher at the root of your USB drive to start USBuddy.",
-                                    )
-                                    .size(13.0)
-                                    .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                                );
-                            }
-                        }
-                        ui.add_space(16.0);
-                        if let Some(root) = ready.drive_root.as_ref()
-                            && ui
-                                .add(
-                                    egui::Button::new(
-                                        egui::RichText::new("Reveal launcher in file manager")
-                                            .size(14.0)
-                                            .color(egui::Color32::WHITE),
-                                    )
-                                    .fill(egui::Color32::from_rgb(0x2d, 0xa3, 0xf6))
-                                    .min_size(egui::vec2(300.0, 40.0))
-                                    .corner_radius(egui::CornerRadius::same(10)),
-                                )
-                                .clicked()
-                        {
-                            self.action_reveal_drive(root.clone());
-                        }
-                        ui.add_space(10.0);
-                        ui.label(
-                            egui::RichText::new(
-                                "The runtime lives on the drive — eject the stick and plug it into any \
-                                 host. Double-clicking the launcher there starts USBuddy without this installer.",
-                            )
-                            .size(11.0)
-                            .color(egui::Color32::from_rgb(0x6b, 0x77, 0x85)),
-                        );
-                    } else {
-                        ui.label(
-                            egui::RichText::new("Almost there")
-                                .size(22.0)
-                                .strong()
-                                .color(egui::Color32::from_rgb(0xff, 0xd2, 0x3f)),
-                        );
-                        ui.label(
-                            egui::RichText::new("Finish the setup steps and you're done.")
-                                .size(13.0)
-                                .color(egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)),
-                        );
-                        ui.add_space(16.0);
-
-                        // Step checklist
-                        let steps = [
-                            ("USB drive picked & initialised", ready.drive_ok),
-                            ("Engine installed on drive", ready.engine_ok),
-                            ("USBuddy runtime installed", ready.runtime_ok),
-                            ("At least one model present", ready.models_ok),
-                        ];
-                        for (label, ok) in steps {
-                            ui.horizontal(|ui| {
-                                let (mark, color) = if ok {
-                                    ("✓", egui::Color32::from_rgb(0x4c, 0xaf, 0x50))
-                                } else {
-                                    ("○", egui::Color32::from_rgb(0x6b, 0x77, 0x85))
-                                };
-                                ui.colored_label(color, egui::RichText::new(mark).size(16.0));
-                                ui.label(
-                                    egui::RichText::new(label)
-                                        .size(13.0)
-                                        .color(if ok {
-                                            egui::Color32::from_rgb(0xc8, 0xd0, 0xda)
-                                        } else {
-                                            egui::Color32::from_rgb(0x9a, 0xa5, 0xb4)
-                                        }),
-                                );
-                            });
-                        }
-                        ui.add_space(20.0);
-
-                        let next_page = if !(ready.drive_ok && ready.engine_ok && ready.runtime_ok)
-                        {
-                            Page::Setup
-                        } else {
-                            Page::Models
-                        };
-                        let cta = if next_page == Page::Setup {
-                            "Go to Setup  →"
-                        } else {
-                            "Browse Models  →"
-                        };
-                        if ui
-                            .add(
-                                egui::Button::new(
-                                    egui::RichText::new(cta)
-                                        .size(15.0)
-                                        .strong()
-                                        .color(egui::Color32::WHITE),
-                                )
-                                .fill(egui::Color32::from_rgb(0x2d, 0xa3, 0xf6))
-                                .min_size(egui::vec2(240.0, 42.0))
-                                .corner_radius(egui::CornerRadius::same(10)),
-                            )
-                            .clicked()
-                        {
-                            self.current_page = next_page;
-                        }
-                    }
-                });
-            });
-    }
-
-    /// Open the drive root in the host file manager so the user can see and
-    /// double-click the platform launcher. Pure read-only — does not touch
-    /// the runtime process.
-    fn action_reveal_drive(&mut self, root: PathBuf) {
-        let result = if cfg!(target_os = "macos") {
-            std::process::Command::new("open").arg(&root).spawn()
-        } else if cfg!(target_os = "windows") {
-            std::process::Command::new("explorer").arg(&root).spawn()
-        } else {
-            std::process::Command::new("xdg-open").arg(&root).spawn()
-        };
-        if let Err(e) = result {
-            self.log(format!("[error] could not open file manager: {e}"));
-        }
-    }
-}
-
-impl App {
-    fn render_engine_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, "2. Engine (llama.cpp)", |ui| {
-            if self.layout().is_none() {
-                ui.label(
-                    egui::RichText::new("Pick a drive above first.")
-                        .italics()
-                        .weak(),
-                );
-                return;
-            }
-            let host = EngineTarget::current_host();
-            let host_installed = host
-                .and_then(|h| self.engines.iter().find(|s| s.target == h))
-                .map(|s| s.installed)
-                .unwrap_or(false);
-            let any_installed = self.engines.iter().any(|s| s.installed);
-            let all_installed =
-                !self.engines.is_empty() && self.engines.iter().all(|s| s.installed);
-
-            ui.horizontal(|ui| {
-                let (color, msg) = if all_installed {
-                    (
-                        egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
-                        "Fully portable — all 6 platforms provisioned".to_string(),
-                    )
-                } else if host_installed {
-                    (
-                        egui::Color32::from_rgb(0xff, 0xb3, 0x00),
-                        "Works on this host only. Install all platforms to make the stick truly portable.".to_string(),
-                    )
-                } else if any_installed {
-                    (
-                        egui::Color32::from_rgb(0xff, 0xb3, 0x00),
-                        "Partially provisioned — but NOT this host. Chat will not work until you install for the current platform.".to_string(),
-                    )
-                } else {
-                    (
-                        egui::Color32::from_rgb(0xe5, 0x73, 0x73),
-                        "No engine installed. Chat will fail. Install at least the current host.".to_string(),
-                    )
-                };
-                ui.colored_label(color, "●");
-                ui.label(msg);
-            });
-
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                let busy = self.job_running;
-                let host_setup = egui::Button::new(
-                    egui::RichText::new("⚙  Set up THIS host (engine + runtime)")
-                        .strong(),
-                )
-                .min_size(egui::vec2(280.0, 32.0));
-                if ui
-                    .add_enabled(!busy && host.is_some(), host_setup)
-                    .on_hover_text(format!(
-                        "One click: downloads llama.cpp {} for this host AND copies the USBuddy runtime onto the drive. This is the minimum to make chat work right now.",
-                        DEFAULT_LLAMA_TAG
-                    ))
-                    .clicked()
-                {
-                    self.action_install_engine(EngineSelection::CurrentHost);
-                    self.action_install_runtime_host();
-                    self.refresh_engine_status();
-                }
-                let portable_setup = egui::Button::new(
-                    "🌍  Make it fully portable (ALL 6 platforms)",
-                );
-                if ui
-                    .add_enabled(!busy, portable_setup)
-                    .on_hover_text("Downloads llama.cpp for all 6 platforms (~60–90 MB) AND attempts to fetch per-platform USBuddy runtimes from the latest GitHub release. Runtime fetch will 404 until a release is published — fall back to running \"Set up THIS host\" on each machine you plug the stick into.")
-                    .clicked()
-                {
-                    self.action_install_engine(EngineSelection::AllPlatforms);
-                    self.action_install_runtime_host();
-                    self.action_install_runtimes_from_release(EngineSelection::AllPlatforms);
-                }
-            });
-
-            ui.add_space(6.0);
-            ui.collapsing("Advanced (per-action buttons)", |ui| {
-                ui.horizontal_wrapped(|ui| {
-                    let busy = self.job_running;
-                    if ui
-                        .add_enabled(
-                            !busy && host.is_some(),
-                            egui::Button::new("Engine: this host only"),
-                        )
-                        .clicked()
-                    {
-                        self.action_install_engine(EngineSelection::CurrentHost);
-                    }
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Engine: ALL platforms"))
-                        .clicked()
-                    {
-                        self.action_install_engine(EngineSelection::AllPlatforms);
-                    }
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Runtime: copy local build"))
-                        .clicked()
-                    {
-                        self.action_install_runtime_host();
-                        self.refresh_engine_status();
-                    }
-                    if ui
-                        .add_enabled(!busy, egui::Button::new("Runtime: ALL from release"))
-                        .clicked()
-                    {
-                        self.action_install_runtimes_from_release(EngineSelection::AllPlatforms);
-                    }
-                });
-            });
-
-            ui.add_space(6.0);
-            egui::Grid::new("engines-grid")
-                .num_columns(3)
-                .striped(true)
-                .spacing([12.0, 4.0])
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Platform").strong());
-                    ui.label(egui::RichText::new("Status").strong());
-                    ui.label(egui::RichText::new("Path").strong());
-                    ui.end_row();
-                    let host_dir = host.map(|h| h.dir_name());
-                    for status in &self.engines {
-                        let is_host = host_dir.as_deref() == Some(&status.target.dir_name());
-                        let label = if is_host {
-                            format!("{} (this host)", status.target.dir_name())
-                        } else {
-                            status.target.dir_name()
-                        };
-                        ui.label(label);
-                        if status.installed {
-                            ui.colored_label(
-                                egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
-                                "Installed",
-                            );
-                        } else {
-                            ui.colored_label(egui::Color32::GRAY, "—");
-                        }
-                        ui.label(
-                            egui::RichText::new(format!("{}", status.server_path.display()))
-                                .small()
-                                .weak(),
-                        );
-                        ui.end_row();
-                    }
-                });
-        });
-    }
-
-    fn render_drive_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, "1. Drive", |ui| {
-            ui.horizontal(|ui| {
-                ui.label("Drive folder:");
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.drive)
-                        .hint_text("/Volumes/USBUDDY or /tmp/usbuddy-dev")
-                        .desired_width(420.0),
-                );
-                // Plain label: the bundled DejaVu font has no glyph for the
-                // folder emoji, which renders as visual garbage.
-                if ui.button("Browse…").clicked() {
-                    self.pick_drive();
-                }
-            });
-
-            let (status_color, status_text) = drive_status(self.layout());
-            ui.horizontal(|ui| {
-                ui.colored_label(status_color, "●");
-                ui.label(status_text);
-            });
-
-            let initialized = self.layout().is_some_and(|l| l.is_initialized());
-            let active_ver = self
-                .layout()
-                .and_then(|l| l.read_current().ok())
-                .map(|c| c.active);
-            let target_ver = compiled_version();
-            let (init_label, init_tip) = if initialized {
-                if active_ver.as_deref() != Some(target_ver) {
-                    (
-                        format!("Update drive to {target_ver}"),
-                        "Stages the new runtime version, clones existing engines, updates launchers, and atomically flips current.json (previous version kept for rollback).",
-                    )
-                } else {
-                    (
-                        format!("Refresh runtime ({target_ver})"),
-                        "Re-copies the local runtime binary and launcher scripts into the active version tree.",
-                    )
-                }
-            } else {
-                (
-                    "Initialise drive".to_string(),
-                    "Creates the shadow-tree layout, current.json, models/, .usbuddy/, and installs the local runtime.",
-                )
-            };
-
-            ui.add_space(4.0);
-            ui.horizontal(|ui| {
-                if !initialized {
-                    ui.label("Init version:");
-                    ui.add(egui::TextEdit::singleline(&mut self.init_version).desired_width(80.0));
-                }
-                if ui.button(init_label).on_hover_text(init_tip).clicked() {
-                    self.action_init();
-                }
-                ui.separator();
-                if ui
-                    .button("Rollback")
-                    .on_hover_text(
-                        "Atomically swap current.json back to the previously-installed version.",
-                    )
-                    .clicked()
-                {
-                    self.action_rollback();
-                }
-            });
-        });
-    }
-
-    fn render_catalog_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, "3. Catalog", |ui| {
-            let n = self.catalog.as_ref().map(|c| c.models.len()).unwrap_or(0);
-            let src = self.catalog_source.label();
-            ui.horizontal(|ui| {
-                let color = if self.catalog.is_some() {
-                    egui::Color32::from_rgb(0x4c, 0xaf, 0x50)
-                } else {
-                    egui::Color32::GRAY
-                };
-                ui.colored_label(color, "●");
-                ui.label(format!("{n} model(s) — {src}"));
-            });
-
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                if ui
-                    .button("Use bundled catalog")
-                    .on_hover_text(
-                        "Load the snapshot baked into this binary at build time. \
-                     Works offline. Recommended until a real release exists.",
-                    )
-                    .clicked()
-                {
-                    self.action_use_bundled_catalog();
-                }
-                if ui
-                    .button("Fetch latest from network")
-                    .on_hover_text(
-                        "Try the catalog URL set in Settings. Falls back to bundled on failure.",
-                    )
-                    .clicked()
-                {
-                    self.action_refresh_catalog_network();
-                }
-            });
-        });
-    }
-
-    fn render_models_card(&mut self, ui: &mut egui::Ui) {
-        card(ui, "4. Models", |ui| {
-            let Some(catalog) = self.catalog.clone() else {
-                ui.label(
-                    egui::RichText::new("Load a catalog above to see available models.")
-                        .italics()
-                        .weak(),
-                );
-                return;
-            };
-
-            let installed_files: Vec<String> = self
-                .layout()
-                .map(|l| {
-                    std::fs::read_dir(l.models_dir())
-                        .map(|rd| {
-                            rd.filter_map(|e| e.ok())
-                                .filter_map(|e| e.file_name().to_str().map(|s| s.to_string()))
-                                .collect()
-                        })
-                        .unwrap_or_default()
-                })
-                .unwrap_or_default();
-            // Snapshot the queue once per frame so we can tag each model
-            // row with its live queue state (queued / downloading % / paused)
-            // without re-locking inside the loop.
-            let queued_items: Vec<QueueItem> = self
-                .queue
-                .snapshot()
-                .into_iter()
-                .filter(|i| matches!(i.status, QueueStatus::Pending | QueueStatus::Running))
-                .collect();
-
-            let mut to_download: Option<ModelEntry> = None;
-            let mut to_download_preset: Vec<ModelEntry> = Vec::new();
-            let mut to_remove: Option<String> = None;
-            let mut to_cancel_queue: Option<u64> = None;
-            let memory = self.memory;
-
-            // Quick one-click stick presets derived from the active catalog.
-            let presets = catalog.stick_presets();
-            let preferred_preset_id = match self.drive_profile {
-                DriveProfile::HomeAssistant => "pi4-ha-8gb",
-                DriveProfile::MimirMeetings => "mimir-notes-16gb",
-                DriveProfile::ChatOnTheGo => "pocket-16gb",
-                DriveProfile::AllInOne => "coder-64gb",
-            };
-            if !presets.is_empty() {
-                ui.horizontal_wrapped(|ui| {
-                    ui.label(egui::RichText::new("Stick presets:").strong());
-                    for preset in &presets {
-                        let missing: Vec<ModelEntry> = preset
-                            .model_ids
-                            .iter()
-                            .filter_map(|id| catalog.models.iter().find(|m| m.id == *id))
-                            .filter(|m| {
-                                !installed_files.contains(&m.file_name)
-                                    && !queued_items.iter().any(|q| q.file_name == m.file_name)
-                            })
-                            .cloned()
-                            .collect();
-                        let label = if missing.is_empty() {
-                            format!("{} ✓", preset.name)
-                        } else {
-                            format!(
-                                "{} ({})",
-                                preset.name,
-                                format_bytes(preset.total_size_bytes)
-                            )
-                        };
-                        let is_rec = preset.id == preferred_preset_id;
-                        let mut btn = egui::Button::new(if is_rec {
-                            egui::RichText::new(format!("★ {label}")).strong()
-                        } else {
-                            egui::RichText::new(label)
-                        });
-                        if is_rec {
-                            btn = btn.stroke(egui::Stroke::new(
-                                1.2_f32,
-                                egui::Color32::from_rgb(0x2d, 0xa3, 0xf6),
-                            ));
-                        }
-                        let resp = ui
-                            .add_enabled(!missing.is_empty() && !self.drive.trim().is_empty(), btn)
-                            .on_hover_text(format!(
-                                "{}\nModels: {}\nRecommended drive: {} GB+",
-                                preset.description,
-                                preset.model_ids.join(", "),
-                                preset.recommended_drive_gb
-                            ));
-                        if resp.clicked() {
-                            to_download_preset = missing;
-                        }
-                    }
-                });
-                ui.add_space(8.0);
-            }
-
-            // Target RAM preview + Category filters + Search bar
-            ui.horizontal_wrapped(|ui| {
-                ui.label(egui::RichText::new("Fit preview:").strong());
-                for rt in RamPreviewTarget::ALL {
-                    if ui
-                        .selectable_label(self.ram_preview == rt, rt.label())
-                        .clicked()
-                    {
-                        self.ram_preview = rt;
-                    }
-                }
-                ui.add_space(12.0);
-                ui.add(
-                    egui::TextEdit::singleline(&mut self.model_search)
-                        .hint_text("Search models (e.g. kimi, pi, qwen, gemma, laya)…")
-                        .desired_width(240.0),
-                );
-            });
-            let effective_mem = self.ram_preview.effective_memory(memory);
-            ui.add_space(4.0);
-            ui.horizontal_wrapped(|ui| {
-                for cat in ModelCategoryFilter::ALL {
-                    let count = catalog
-                        .models
-                        .iter()
-                        .filter(|m| cat.matches(m, effective_mem))
-                        .count();
-                    let label = format!("{} ({count})", cat.label());
-                    if ui
-                        .selectable_label(self.model_category == cat, label)
-                        .clicked()
-                    {
-                        self.model_category = cat;
-                    }
-                }
-            });
-            ui.add_space(8.0);
-
-            let query = self.model_search.trim().to_ascii_lowercase();
-            let model_col_w = (ui.available_width() - 310.0).max(180.0);
-
-            egui::Grid::new("models-grid")
-                .num_columns(4)
-                .striped(true)
-                .spacing([10.0, 6.0])
-                .show(ui, |ui| {
-                    ui.label(egui::RichText::new("Model").strong());
-                    ui.label(egui::RichText::new("Size").strong());
-                    ui.label(egui::RichText::new("Fit").strong());
-                    ui.label(egui::RichText::new("Action").strong());
-                    ui.end_row();
-
-                    for model in catalog.models.iter().filter(|m| {
-                        self.model_category.matches(m, effective_mem)
-                            && (query.is_empty()
-                                || m.display_name.to_ascii_lowercase().contains(&query)
-                                || m.id.to_ascii_lowercase().contains(&query)
-                                || m.aliases
-                                    .iter()
-                                    .any(|a| a.to_ascii_lowercase().contains(&query)))
-                    }) {
-                        let mmproj_note = model
-                            .mmproj
-                            .as_ref()
-                            .map(|mp| {
-                                format!(
-                                    "\nvision/audio sidecar: {} ({})",
-                                    mp.file_name,
-                                    format_bytes(mp.size_bytes)
-                                )
-                            })
-                            .unwrap_or_default();
-
-                        let mut tags = vec![model.profile.as_str()];
-                        if model.capabilities.iter().any(|c| c == "systemone") {
-                            tags.push("system-1");
-                        }
-                        if model.mmproj.is_some()
-                            || model.capabilities.iter().any(|c| c == "vision")
-                        {
-                            tags.push("vision");
-                        }
-                        if model.capabilities.iter().any(|c| c == "audio") {
-                            tags.push("audio");
-                        }
-                        if model.capabilities.iter().any(|c| c == "reasoning") {
-                            tags.push("reasoning");
-                        }
-                        if model.capabilities.iter().any(|c| c == "code") {
-                            tags.push("code");
-                        }
-
-                        ui.vertical(|ui| {
-                            ui.set_max_width(model_col_w);
-                            ui.add(
-                                egui::Label::new(egui::RichText::new(&model.display_name).strong())
-                                    .wrap(),
-                            )
-                            .on_hover_text(format!(
-                                "id: {}\nfile: {}\nlicense: {}\ncapabilities: {}{}\nsource: {}",
-                                model.id,
-                                model.file_name,
-                                model.license.spdx,
-                                model.capabilities.join(", "),
-                                mmproj_note,
-                                model.source.url
-                            ));
-                            ui.add(
-                                egui::Label::new(
-                                    egui::RichText::new(tags.join(" · "))
-                                        .size(11.0)
-                                        .color(egui::Color32::from_rgb(0x8b, 0x94, 0x9e)),
-                                )
-                                .wrap(),
-                            );
-                        });
-
-                        let total_size =
-                            model.size_bytes + model.mmproj.as_ref().map_or(0, |mp| mp.size_bytes);
-                        ui.label(format_bytes(total_size));
-
-                        let decision = preview_model_fit(model, effective_mem);
-                        let (color, txt) = match decision.band {
-                            FitBand::Green => (egui::Color32::from_rgb(0x4c, 0xaf, 0x50), "OK"),
-                            FitBand::Yellow => (egui::Color32::from_rgb(0xff, 0xb3, 0x00), "Tight"),
-                            FitBand::Red => (egui::Color32::from_rgb(0xe5, 0x73, 0x73), "Too big"),
-                        };
-                        let headroom_txt = if decision.remaining_bytes >= 0 {
-                            format!("{} headroom", format_bytes(decision.remaining_bytes as u64))
-                        } else {
-                            format!(
-                                "{} over available RAM",
-                                format_bytes((-decision.remaining_bytes) as u64)
-                            )
-                        };
-                        ui.colored_label(color, txt).on_hover_text(format!(
-                            "Est. {} required / {} available ({})\nTarget: {}",
-                            format_bytes(decision.required_bytes),
-                            format_bytes(effective_mem.available_bytes),
-                            headroom_txt,
-                            self.ram_preview.label()
-                        ));
-
-                        let installed = installed_files.contains(&model.file_name);
-                        // Reflect live queue state in the row so the user
-                        // sees progress without scrolling up to the queue
-                        // panel.
-                        let queue_entry =
-                            queued_items.iter().find(|i| i.file_name == model.file_name);
-                        ui.horizontal(|ui| {
-                            if installed {
-                                ui.colored_label(
-                                    egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
-                                    "Installed",
-                                );
-                                if ui.small_button("Remove").clicked() {
-                                    to_remove = Some(model.file_name.clone());
-                                }
-                            } else if let Some(q) = queue_entry {
-                                let (txt, color) = match &q.status {
-                                    QueueStatus::Pending => (
-                                        "Queued".to_string(),
-                                        egui::Color32::from_rgb(0x9a, 0xa5, 0xb4),
-                                    ),
-                                    QueueStatus::Running => (
-                                        match q.percent() {
-                                            Some(p) => {
-                                                format!("Downloading {:.0}%", p * 100.0)
-                                            }
-                                            None => "Downloading…".to_string(),
-                                        },
-                                        egui::Color32::from_rgb(0x2d, 0xa3, 0xf6),
-                                    ),
-                                    _ => unreachable!("filtered to Pending | Running above"),
-                                };
-                                ui.colored_label(color, txt);
-                                if ui.small_button("✕").on_hover_text("Cancel").clicked() {
-                                    to_cancel_queue = Some(q.id);
-                                }
-                            } else {
-                                let enabled = self.layout().is_some();
-                                if ui
-                                    .add_enabled(enabled, egui::Button::new("⬇ Download"))
-                                    .on_disabled_hover_text(
-                                        "Set the drive path above first (e.g. /Volumes/USBUDDY).",
-                                    )
-                                    .clicked()
-                                {
-                                    to_download = Some(model.clone());
-                                }
-                            }
-                        });
-                        ui.end_row();
-                    }
-                });
-
-            if let Some(entry) = to_download {
-                self.action_download(entry);
-            }
-            for entry in to_download_preset {
-                self.action_download(entry);
-            }
-            if let Some(file_name) = to_remove {
-                self.action_remove(&file_name);
-            }
-            if let Some(id) = to_cancel_queue {
-                self.action_cancel_queue_item(id);
-            }
-        });
-    }
-
-    fn render_settings_window(&mut self, ctx: &egui::Context) {
-        let mut open = self.show_settings;
-        egui::Window::new("Settings")
-            .open(&mut open)
-            .resizable(false)
-            .show(ctx, |ui| {
-                ui.label(egui::RichText::new("Catalog source").strong());
-                ui.add(egui::TextEdit::singleline(&mut self.catalog_url).desired_width(420.0));
-                ui.small("URL used by \"Fetch latest from network\".");
-
-                ui.separator();
-                ui.label(egui::RichText::new("License acceptance scope").strong());
-                ui.radio_value(
-                    &mut self.license_scope,
-                    LicenseScope::All,
-                    "All — accept any license up front",
-                );
-                ui.radio_value(
-                    &mut self.license_scope,
-                    LicenseScope::PermissiveOnly,
-                    "Permissive only — auto-accept Apache/MIT/BSD; prompt for others",
-                );
-                ui.radio_value(
-                    &mut self.license_scope,
-                    LicenseScope::None,
-                    "None — prompt for every model",
-                );
-                if ui.button("Save license prefs to drive").clicked() {
-                    self.action_write_license();
-                }
-
-                ui.separator();
-                ui.label(egui::RichText::new("Download concurrency").strong());
-                self.render_concurrency_controls(ui);
-            });
-        self.show_settings = open;
-    }
-}
-
-// --------------------------------------------------------------------
-// Small helpers
-// --------------------------------------------------------------------
-
-fn card<R>(ui: &mut egui::Ui, title: &str, body: impl FnOnce(&mut egui::Ui) -> R) -> R {
-    // Clamp every card's inner width to the viewport so cards share a crisp
-    // right edge and never overflow horizontally past the window border.
-    let inner_w = (ui.available_width() - 32.0).max(200.0);
-    egui::Frame::new()
-        .fill(egui::Color32::from_rgb(0x1a, 0x1f, 0x28))
-        .stroke(egui::Stroke::new(
-            1.0_f32,
-            egui::Color32::from_rgb(0x2a, 0x31, 0x3c),
-        ))
-        .corner_radius(egui::CornerRadius::same(10))
-        .inner_margin(egui::Margin::symmetric(16, 14))
-        .show(ui, |ui| {
-            ui.set_min_width(inner_w);
-            ui.set_max_width(inner_w);
-            ui.label(
-                egui::RichText::new(title)
-                    .size(15.0)
-                    .strong()
-                    .color(egui::Color32::from_rgb(0xe6, 0xed, 0xf3)),
+                },
             );
-            ui.add_space(8.0);
-            body(ui)
-        })
-        .inner
-}
-
-/// Centralised dark theme so cards, headers, buttons, and input fields all
-/// look like they belong to the same product. Called once at app startup.
-fn apply_theme(ctx: &egui::Context) {
-    use egui::{Color32, CornerRadius, FontFamily, FontId, Stroke, TextStyle, Visuals};
-
-    let mut visuals = Visuals::dark();
-    visuals.panel_fill = Color32::from_rgb(0x0d, 0x11, 0x17);
-    visuals.window_fill = Color32::from_rgb(0x16, 0x1b, 0x22);
-    visuals.extreme_bg_color = Color32::from_rgb(0x0a, 0x0d, 0x12);
-    visuals.faint_bg_color = Color32::from_rgb(0x1a, 0x1f, 0x28);
-    visuals.window_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x2a, 0x31, 0x3c));
-    visuals.widgets.noninteractive.bg_stroke =
-        Stroke::new(1.0_f32, Color32::from_rgb(0x2a, 0x31, 0x3c));
-    visuals.widgets.noninteractive.fg_stroke =
-        Stroke::new(1.0_f32, Color32::from_rgb(0xe6, 0xed, 0xf3));
-    visuals.widgets.inactive.bg_fill = Color32::from_rgb(0x1f, 0x26, 0x30);
-    visuals.widgets.inactive.weak_bg_fill = Color32::from_rgb(0x1a, 0x1f, 0x28);
-    visuals.widgets.inactive.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x2a, 0x31, 0x3c));
-    visuals.widgets.inactive.fg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0xe6, 0xed, 0xf3));
-    visuals.widgets.inactive.corner_radius = CornerRadius::same(8);
-    visuals.widgets.hovered.bg_fill = Color32::from_rgb(0x29, 0x32, 0x3f);
-    visuals.widgets.hovered.weak_bg_fill = Color32::from_rgb(0x23, 0x2b, 0x36);
-    visuals.widgets.hovered.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x3a, 0x44, 0x52));
-    visuals.widgets.hovered.corner_radius = CornerRadius::same(8);
-    visuals.widgets.active.bg_fill = Color32::from_rgb(0x4f, 0x7a, 0xef);
-    visuals.widgets.active.weak_bg_fill = Color32::from_rgb(0x5b, 0x8c, 0xff);
-    visuals.widgets.active.bg_stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x5b, 0x8c, 0xff));
-    visuals.widgets.active.corner_radius = CornerRadius::same(8);
-    visuals.selection.bg_fill = Color32::from_rgba_unmultiplied(0x5b, 0x8c, 0xff, 60);
-    visuals.selection.stroke = Stroke::new(1.0_f32, Color32::from_rgb(0x5b, 0x8c, 0xff));
-    visuals.hyperlink_color = Color32::from_rgb(0x5b, 0x8c, 0xff);
-    visuals.override_text_color = Some(Color32::from_rgb(0xe6, 0xed, 0xf3));
-    ctx.set_visuals(visuals);
-
-    let mut style = (*ctx.global_style()).clone();
-    style.spacing.item_spacing = egui::vec2(8.0, 8.0);
-    style.spacing.button_padding = egui::vec2(12.0, 7.0);
-    style.spacing.window_margin = egui::Margin::same(0);
-    style.spacing.interact_size.y = 28.0;
-
-    style.text_styles.insert(
-        TextStyle::Heading,
-        FontId::new(20.0, FontFamily::Proportional),
-    );
-    style
-        .text_styles
-        .insert(TextStyle::Body, FontId::new(14.0, FontFamily::Proportional));
-    style.text_styles.insert(
-        TextStyle::Button,
-        FontId::new(14.0, FontFamily::Proportional),
-    );
-    style.text_styles.insert(
-        TextStyle::Small,
-        FontId::new(12.0, FontFamily::Proportional),
-    );
-    style.text_styles.insert(
-        TextStyle::Monospace,
-        FontId::new(13.0, FontFamily::Monospace),
-    );
-    ctx.set_global_style(style);
-}
-
-fn drive_status(layout: Option<&DriveLayout>) -> (egui::Color32, String) {
-    match layout {
-        None => (egui::Color32::GRAY, "No drive selected".into()),
-        Some(l) => {
-            let root = l.root();
-            if !root.exists() {
-                return (
-                    egui::Color32::from_rgb(0xe5, 0x73, 0x73),
-                    format!("{} does not exist", root.display()),
-                );
+            match eng_res {
+                Ok(_) => {
+                    let _ = tx.send(Job::EngineStatus(engine_report_status(&layout, &active)));
+                    let _ = tx.send(Job::Log("✓ All 6 llama.cpp engines installed".into()));
+                }
+                Err(error) => {
+                    let _ = tx.send(Job::Log(format!("[error] engine install: {error}")));
+                }
             }
-            if !l.is_initialized() {
-                return (
-                    egui::Color32::from_rgb(0xff, 0xb3, 0x00),
-                    format!(
-                        "{} exists but is not initialised — click \"Initialise drive\".",
-                        root.display()
-                    ),
-                );
+
+            let log_tx2 = tx.clone();
+            let prog_rt = prog_for_cb.clone();
+            let rt_res = install_runtimes_from_release_with_asset_progress(
+                &layout,
+                &active,
+                &EngineSelection::AllPlatforms,
+                &base,
+                move |line| {
+                    let _ = log_tx2.send(Job::Log(line));
+                },
+                move |AssetProgress {
+                          name,
+                          idx,
+                          total,
+                          bytes_done,
+                          bytes_total,
+                      }| {
+                    if let Some(ep) = prog_rt.lock().unwrap().as_mut() {
+                        ep.current_asset = format!("Runtime: {name}");
+                        ep.asset_idx = idx;
+                        ep.asset_total = total;
+                        ep.bytes_done = bytes_done;
+                        ep.bytes_total = bytes_total;
+                    }
+                },
+            );
+            *prog.lock().unwrap() = None;
+            match rt_res {
+                Ok(_) => {
+                    let _ = layout.write_launchers();
+                    let _ = tx.send(Job::EngineStatus(engine_report_status(&layout, &active)));
+                    let _ = tx.send(Job::Log("✓ Portable setup complete".into()));
+                }
+                Err(error) => {
+                    let _ = tx.send(Job::Log(format!(
+                        "[warn] cross-platform runtime fetch skipped: {error} (local host runtime is ready)"
+                    )));
+                }
             }
-            match l.read_current() {
-                Ok(c) => (
-                    egui::Color32::from_rgb(0x4c, 0xaf, 0x50),
-                    format!(
-                        "Initialised • active={} • previous={} • {}",
-                        c.active,
-                        c.previous.as_deref().unwrap_or("(none)"),
-                        format_path(root)
-                    ),
-                ),
-                Err(error) => (
-                    egui::Color32::from_rgb(0xe5, 0x73, 0x73),
-                    format!("current.json error: {error}"),
-                ),
-            }
-        }
+        });
     }
 }
 
-fn format_path(p: &Path) -> String {
+// --------------------------------------------------------------------
+// Formatting & app lifecycle helpers
+// --------------------------------------------------------------------
+
+pub(crate) fn format_path(p: &Path) -> String {
     p.display().to_string()
 }
 
-/// Filename of the launcher the user should double-click on the current host.
-/// Matches what `DriveLayout::write_launchers` writes to the drive root.
-fn launcher_filename_for_host() -> &'static str {
+pub(crate) fn launcher_filename_for_host() -> &'static str {
     if cfg!(target_os = "macos") {
         "USBuddy.command"
     } else if cfg!(target_os = "windows") {
@@ -3896,9 +1574,7 @@ fn launcher_filename_for_host() -> &'static str {
     }
 }
 
-/// Format a byte count as a short human-readable string ("1.42 GiB",
-/// "812 KiB"). Used by the queue panel's progress detail line.
-fn format_bytes(bytes: u64) -> String {
+pub(crate) fn format_bytes(bytes: u64) -> String {
     const KIB: f64 = 1024.0;
     const MIB: f64 = KIB * 1024.0;
     const GIB: f64 = MIB * 1024.0;
@@ -3914,8 +1590,7 @@ fn format_bytes(bytes: u64) -> String {
     }
 }
 
-/// Format an ETA expressed in seconds as `Hh Mm Ss` (or `Mm Ss`, or `Ss`).
-fn format_duration_secs(seconds: f64) -> String {
+pub(crate) fn format_duration_secs(seconds: f64) -> String {
     let total = seconds.max(0.0) as u64;
     let h = total / 3600;
     let m = (total % 3600) / 60;
@@ -3930,49 +1605,16 @@ fn format_duration_secs(seconds: f64) -> String {
 }
 
 impl Drop for App {
-    /// Tell the long-lived queue worker to exit when the GUI window closes
-    /// so the process can shut down cleanly. The worker checks
-    /// `state.shutdown` every iteration and wakes on the condvar.
     fn drop(&mut self) {
         *self.queue.shutdown.lock().unwrap() = true;
         self.queue.cv.notify_all();
     }
 }
 
-/// Embedded mascot icon — reused as the window icon. Shared with the
-/// runtime's tray/web assets so we only ship one canonical artwork.
 const APP_ICON_PNG: &[u8] = include_bytes!(concat!(
     env!("CARGO_MANIFEST_DIR"),
     "/../usbuddy-runtime/assets/usbuddy-icon.png"
 ));
-
-/// DejaVu Sans bundled to guarantee glyph coverage for the arrows, check
-/// marks, gear, and download symbols used throughout the UI. egui's default
-/// font pack (Ubuntu-Light + NotoEmoji subset) renders many of these as tofu
-/// boxes, which the user reported. License: DejaVu Fonts License (in assets).
-const DEJAVU_SANS_TTF: &[u8] = include_bytes!(concat!(
-    env!("CARGO_MANIFEST_DIR"),
-    "/assets/DejaVuSans.ttf"
-));
-
-/// Install DejaVu Sans as a fallback for both Proportional and Monospace
-/// families so any glyph missing from the egui defaults still resolves.
-fn install_fallback_fonts(ctx: &egui::Context) {
-    let mut fonts = egui::FontDefinitions::default();
-    fonts.font_data.insert(
-        "dejavu-sans".to_owned(),
-        std::sync::Arc::new(egui::FontData::from_static(DEJAVU_SANS_TTF)),
-    );
-    // Insert as a low-priority fallback (push to the end) for both families.
-    for family in [egui::FontFamily::Proportional, egui::FontFamily::Monospace] {
-        fonts
-            .families
-            .entry(family)
-            .or_default()
-            .push("dejavu-sans".to_owned());
-    }
-    ctx.set_fonts(fonts);
-}
 
 fn load_window_icon() -> Option<egui::IconData> {
     let img = image::load_from_memory(APP_ICON_PNG).ok()?.into_rgba8();
@@ -3988,9 +1630,9 @@ fn main() -> eframe::Result<()> {
     let cli = Cli::parse();
     let app = App::new(cli.drive);
     let mut viewport = egui::ViewportBuilder::default()
-        .with_inner_size([1160.0, 780.0])
+        .with_inner_size([1120.0, 760.0])
         .with_min_inner_size([860.0, 560.0])
-        .with_title("USBuddy installer");
+        .with_title("USBuddy Installer");
     if let Some(icon) = load_window_icon() {
         viewport = viewport.with_icon(icon);
     }
@@ -3999,13 +1641,11 @@ fn main() -> eframe::Result<()> {
         ..Default::default()
     };
     eframe::run_native(
-        "USBuddy installer",
+        "USBuddy Installer",
         native_options,
         Box::new(|cc| {
-            install_fallback_fonts(&cc.egui_ctx);
-            apply_theme(&cc.egui_ctx);
-            // Decode the mascot into an egui texture once at startup so the
-            // top bar can render it cheaply every frame.
+            ui_kit::install_fonts(&cc.egui_ctx);
+            ui_kit::apply_theme(&cc.egui_ctx);
             if let Ok(img) = image::load_from_memory(APP_ICON_PNG) {
                 let img = img.into_rgba8();
                 let (w, h) = img.dimensions();
