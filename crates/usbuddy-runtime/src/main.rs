@@ -75,6 +75,7 @@ mod anthropic;
 mod cactus_ffi;
 mod chats;
 mod mcp;
+mod mimir_client;
 mod ollama;
 mod tray;
 mod voice_runtime;
@@ -573,6 +574,29 @@ async fn serve_http(
             post(api_voice_transcribe).layer(DefaultBodyLimit::max(24 * 1024 * 1024)),
         )
         .route("/api/voice/speak", post(api_voice_speak))
+        // Native Mimir MCP integration (talks directly to local Mimir via
+        // HTTP /mcp or stdio `mimir mcp` — zero manual file exports).
+        .route("/api/mimir/status", get(api_mimir_status))
+        .route("/api/mimir/sessions", get(api_mimir_sessions))
+        .route(
+            "/api/mimir/sessions/{id}/attach",
+            post(api_mimir_attach_session),
+        )
+        .route(
+            "/api/mimir/sessions/{id}/summary",
+            get(api_mimir_get_summary).post(api_mimir_save_summary),
+        )
+        .route(
+            "/api/mimir/sessions/{id}/rename",
+            post(api_mimir_rename_session),
+        )
+        .route("/api/mimir/live/attach", post(api_mimir_attach_live))
+        .route("/api/mimir/search", post(api_mimir_search))
+        .route(
+            "/api/mimir/recording/start",
+            post(api_mimir_start_recording),
+        )
+        .route("/api/mimir/recording/stop", post(api_mimir_stop_recording))
         // OpenAI- & Anthropic-compatible editor bridge. Token-gated and
         // disabled by default — see docs/EDITOR-INTEGRATION.md.
         .route("/v1/models", get(v1_models))
@@ -2819,6 +2843,375 @@ fn kill_llama_server(process: &Mutex<Option<Child>>) {
         let _ = child.kill();
         let _ = child.wait();
     }
+}
+
+// ---------------------------------------------------------------------------
+// Native Mimir MCP API (`/api/mimir/*`)
+// ---------------------------------------------------------------------------
+
+#[derive(Debug, Deserialize)]
+struct MimirAttachRequest {
+    #[serde(default = "default_mimir_view")]
+    view: String,
+    #[serde(default)]
+    title: Option<String>,
+}
+
+fn default_mimir_view() -> String {
+    "cleaned".to_string()
+}
+
+#[derive(Debug, Deserialize)]
+struct MimirLiveAttachRequest {
+    #[serde(default = "default_mimir_live_last_n")]
+    last_n: u64,
+}
+
+fn default_mimir_live_last_n() -> u64 {
+    80
+}
+
+#[derive(Debug, Deserialize)]
+struct MimirSearchRequest {
+    query: String,
+    #[serde(default = "default_mimir_search_limit")]
+    limit: u64,
+}
+
+fn default_mimir_search_limit() -> u64 {
+    15
+}
+
+#[derive(Debug, Deserialize)]
+struct MimirStartRecordingRequest {
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    diarize_mic: bool,
+}
+
+#[derive(Debug, Deserialize)]
+struct MimirSaveSummaryRequest {
+    summary_markdown: String,
+    #[serde(default)]
+    title: Option<String>,
+    #[serde(default)]
+    template: Option<String>,
+    #[serde(default)]
+    action_items: Option<Vec<mimir_client::MimirActionItemInput>>,
+}
+
+#[derive(Debug, Deserialize)]
+struct MimirRenameRequest {
+    title: String,
+}
+
+async fn api_mimir_status() -> Result<Json<mimir_client::MimirStatus>, AppError> {
+    Ok(Json(
+        mimir_client::probe_status(mimir_client::shared_http_client()).await,
+    ))
+}
+
+async fn api_mimir_sessions() -> Result<Json<serde_json::Value>, AppError> {
+    let (transport, raw) = mimir_client::call_tool(
+        mimir_client::shared_http_client(),
+        "list_sessions",
+        serde_json::json!({ "limit": 30 }),
+    )
+    .await
+    .map_err(|e| AppError::bad_gateway(e.to_string()))?;
+
+    let sessions: serde_json::Value =
+        serde_json::from_str(&raw).unwrap_or_else(|_| serde_json::json!([]));
+    Ok(Json(serde_json::json!({
+        "transport": transport,
+        "sessions": sessions,
+    })))
+}
+
+async fn api_mimir_attach_session(
+    State(state): State<Arc<RuntimeState>>,
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<MimirAttachRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let sid = id.trim();
+    if sid.is_empty()
+        || sid.len() > 80
+        || !sid
+            .chars()
+            .all(|c| c.is_ascii_alphanumeric() || c == '-' || c == '_')
+    {
+        return Err(AppError::bad_request("invalid Mimir session id"));
+    }
+    let view = match req.view.as_str() {
+        "raw" | "diff" => req.view.as_str(),
+        _ => "cleaned",
+    };
+
+    let (transport, raw) = mimir_client::call_tool(
+        mimir_client::shared_http_client(),
+        "get_transcript",
+        serde_json::json!({
+            "session_id": sid,
+            "format": "markdown",
+            "view": view,
+        }),
+    )
+    .await
+    .map_err(|e| AppError::bad_gateway(e.to_string()))?;
+
+    let cleaned = mimir_client::strip_untrusted_wrapper(&raw);
+    if cleaned.is_empty() || cleaned == "No transcription sessions found." {
+        return Err(AppError::bad_request(
+            "Mimir returned an empty transcript for this session",
+        ));
+    }
+
+    let short_id = &sid[..sid.len().min(8)];
+    let label = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+        .map(|t| format!("Mimir: {t}.md"))
+        .unwrap_or_else(|| format!("Mimir: session-{short_id}.md"));
+
+    let doc = {
+        let mut docs = state
+            .session_docs
+            .lock()
+            .map_err(|_| AppError::internal("session docs mutex poisoned"))?;
+        let existing_ids: Vec<String> = docs
+            .list()
+            .into_iter()
+            .filter(|d| d.name == label)
+            .map(|d| d.id)
+            .collect();
+        for old_id in existing_ids {
+            docs.remove(&old_id);
+        }
+        docs.add_file(&label, cleaned.as_bytes())
+            .map_err(|e| AppError::bad_request(e.to_string()))?
+    };
+
+    let preview: String = cleaned.chars().take(400).collect();
+    Ok(Json(serde_json::json!({
+        "transport": transport,
+        "session_id": sid,
+        "doc": doc,
+        "transcript_chars": cleaned.len(),
+        "preview": preview,
+    })))
+}
+
+async fn api_mimir_attach_live(
+    State(state): State<Arc<RuntimeState>>,
+    Json(req): Json<MimirLiveAttachRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let last_n = req.last_n.clamp(5, 200);
+    let (transport, raw) = mimir_client::call_tool(
+        mimir_client::shared_http_client(),
+        "get_live_transcript",
+        serde_json::json!({ "last_n": last_n }),
+    )
+    .await
+    .map_err(|e| AppError::bad_gateway(e.to_string()))?;
+
+    let cleaned = mimir_client::strip_untrusted_wrapper(&raw);
+    if cleaned.is_empty() || cleaned.starts_with("No active or recent") {
+        return Err(AppError::bad_request(
+            "No active or recent Mimir transcript utterances found yet",
+        ));
+    }
+
+    let label = "Mimir: Live transcript.md";
+    let doc = {
+        let mut docs = state
+            .session_docs
+            .lock()
+            .map_err(|_| AppError::internal("session docs mutex poisoned"))?;
+        let existing_ids: Vec<String> = docs
+            .list()
+            .into_iter()
+            .filter(|d| d.name == label)
+            .map(|d| d.id)
+            .collect();
+        for old_id in existing_ids {
+            docs.remove(&old_id);
+        }
+        docs.add_file(label, cleaned.as_bytes())
+            .map_err(|e| AppError::bad_request(e.to_string()))?
+    };
+
+    Ok(Json(serde_json::json!({
+        "transport": transport,
+        "doc": doc,
+        "transcript_chars": cleaned.len(),
+    })))
+}
+
+async fn api_mimir_search(
+    Json(req): Json<MimirSearchRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let query = req.query.trim();
+    if query.is_empty() {
+        return Err(AppError::bad_request("query cannot be empty"));
+    }
+    let limit = req.limit.clamp(1, 50);
+    let (transport, raw) = mimir_client::call_tool(
+        mimir_client::shared_http_client(),
+        "search_transcripts",
+        serde_json::json!({ "query": query, "limit": limit }),
+    )
+    .await
+    .map_err(|e| AppError::bad_gateway(e.to_string()))?;
+
+    let cleaned = mimir_client::strip_untrusted_wrapper(&raw);
+    let hits: serde_json::Value =
+        serde_json::from_str(&cleaned).unwrap_or_else(|_| serde_json::json!([]));
+    Ok(Json(serde_json::json!({
+        "transport": transport,
+        "hits": hits,
+    })))
+}
+
+async fn api_mimir_start_recording(
+    Json(req): Json<MimirStartRecordingRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let mut args = serde_json::Map::new();
+    if let Some(title) = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.insert("title".into(), serde_json::json!(title));
+    }
+    if req.diarize_mic {
+        args.insert("diarize_mic".into(), serde_json::json!(true));
+    }
+    let (transport, raw) = mimir_client::call_tool(
+        mimir_client::shared_http_client(),
+        "start_session",
+        serde_json::Value::Object(args),
+    )
+    .await
+    .map_err(|e| AppError::bad_gateway(e.to_string()))?;
+
+    Ok(Json(serde_json::json!({
+        "transport": transport,
+        "result": raw,
+    })))
+}
+
+async fn api_mimir_stop_recording() -> Result<Json<serde_json::Value>, AppError> {
+    let (transport, raw) = mimir_client::call_tool(
+        mimir_client::shared_http_client(),
+        "stop_session",
+        serde_json::json!({}),
+    )
+    .await
+    .map_err(|e| AppError::bad_gateway(e.to_string()))?;
+
+    Ok(Json(serde_json::json!({
+        "transport": transport,
+        "result": raw,
+    })))
+}
+
+async fn api_mimir_get_summary(
+    AxumPath(id): AxumPath<String>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let (transport, raw) = mimir_client::call_tool(
+        mimir_client::shared_http_client(),
+        "get_summary",
+        serde_json::json!({ "session_id": id.trim() }),
+    )
+    .await
+    .map_err(|e| AppError::bad_gateway(e.to_string()))?;
+
+    Ok(Json(serde_json::json!({
+        "transport": transport,
+        "summary": raw,
+    })))
+}
+
+async fn api_mimir_save_summary(
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<MimirSaveSummaryRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let summary = req.summary_markdown.trim();
+    if summary.is_empty() {
+        return Err(AppError::bad_request("summary_markdown cannot be empty"));
+    }
+    let mut args = serde_json::Map::new();
+    args.insert("session_id".into(), serde_json::json!(id.trim()));
+    args.insert("summary_markdown".into(), serde_json::json!(summary));
+    if let Some(title) = req
+        .title
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.insert("title".into(), serde_json::json!(title));
+    }
+    if let Some(template) = req
+        .template
+        .as_deref()
+        .map(str::trim)
+        .filter(|s| !s.is_empty())
+    {
+        args.insert("template".into(), serde_json::json!(template));
+    }
+    if let Some(items) = req.action_items {
+        let arr: Vec<serde_json::Value> = items
+            .into_iter()
+            .map(|i| {
+                serde_json::json!({
+                    "owner": i.owner,
+                    "task": i.task,
+                    "due_hint": i.due_hint,
+                    "timestamp": i.timestamp,
+                })
+            })
+            .collect();
+        args.insert("action_items".into(), serde_json::Value::Array(arr));
+    }
+
+    let (transport, raw) = mimir_client::call_tool(
+        mimir_client::shared_http_client(),
+        "save_summary",
+        serde_json::Value::Object(args),
+    )
+    .await
+    .map_err(|e| AppError::bad_gateway(e.to_string()))?;
+
+    Ok(Json(serde_json::json!({
+        "transport": transport,
+        "result": raw,
+    })))
+}
+
+async fn api_mimir_rename_session(
+    AxumPath(id): AxumPath<String>,
+    Json(req): Json<MimirRenameRequest>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    let title = req.title.trim();
+    if title.is_empty() {
+        return Err(AppError::bad_request("title cannot be empty"));
+    }
+    let (transport, raw) = mimir_client::call_tool(
+        mimir_client::shared_http_client(),
+        "rename_session",
+        serde_json::json!({ "session_id": id.trim(), "title": title }),
+    )
+    .await
+    .map_err(|e| AppError::bad_gateway(e.to_string()))?;
+
+    Ok(Json(serde_json::json!({
+        "transport": transport,
+        "result": raw,
+    })))
 }
 
 // ---------------------------------------------------------------------------

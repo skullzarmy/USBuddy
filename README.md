@@ -43,7 +43,7 @@ Enable **Developer bridge** in the sidebar to serve token-gated OpenAI (`/v1/*`)
 Read the guide: [docs/EDITOR-INTEGRATION.md](docs/EDITOR-INTEGRATION.md)
 
 ### Offline Meeting Notes (USBuddy x Mimir)
-Pair USBuddy's local OpenAI/Anthropic loopback bridge (`127.0.0.1:8765`) directly with [Mimir](https://github.com/skullzarmy/Mimir) via **Mimir MCP** (`mimir connect` / `mimir mcp`) or loopback HTTP/SSE (`mimir start --tail --serve`). Your local LLM reads live or completed Whistle AI transcripts (`get_transcript`, `get_live_transcript`, `search_transcripts`) and writes structured summaries and action items straight back to Mimir (`save_summary`) with zero cloud calls.
+USBuddy Chat has a built-in **Mimir MCP client** that connects directly to [Mimir](https://github.com/skullzarmy/Mimir) over local loopback HTTP (`127.0.0.1:7331/mcp`) or stdio (`mimir mcp`). Start or stop local Whistle AI call recordings, search transcripts, pull live or completed calls straight into RAM, run 1-click local summaries, and write summaries back into Mimir (`save_summary`) directly from USBuddy's own chat UI.
 
 Read the guide: [docs/MIMIR-MEETINGS.md](docs/MIMIR-MEETINGS.md)
 

@@ -1,4 +1,4 @@
-import { Play, Plug, Power, Square, Trash2, Usb } from "lucide-react";
+import { FileAudio, Play, Plug, Power, Square, Trash2, Usb } from "lucide-react";
 import { useAppStore, selectedModel } from "../store";
 import { gib } from "../lib/utils";
 import { Button } from "./ui/button";
@@ -35,6 +35,8 @@ export function Sidebar() {
     const bridge = useAppStore((s) => s.bridge);
     const setBridgeEnabled = useAppStore((s) => s.setBridgeEnabled);
     const setBridgePanelOpen = useAppStore((s) => s.setBridgePanelOpen);
+    const mimirStatus = useAppStore((s) => s.mimirStatus);
+    const setMimirPanelOpen = useAppStore((s) => s.setMimirPanelOpen);
     const kvCacheType = useAppStore((s) => s.kvCacheType);
     const setKvCacheType = useAppStore((s) => s.setKvCacheType);
     const speculativeDecoding = useAppStore((s) => s.speculativeDecoding);
@@ -283,6 +285,46 @@ export function Sidebar() {
                     )}
                 </div>
             )}
+
+            {/* Mimir MCP Meetings */}
+            <div className="flex flex-col gap-2">
+                <SectionLabel>Mimir Meetings (MCP)</SectionLabel>
+                <Button
+                    variant="outline"
+                    size="sm"
+                    className="justify-between"
+                    onClick={() => setMimirPanelOpen(true)}
+                    title="Browse, search, record, and summarize Mimir transcripts directly over local MCP"
+                >
+                    <span className="inline-flex items-center gap-2">
+                        <FileAudio
+                            className={`h-3.5 w-3.5 ${
+                                mimirStatus?.recording_active
+                                    ? "animate-pulse text-danger"
+                                    : mimirStatus?.available
+                                      ? "text-accent"
+                                      : "text-mute"
+                            }`}
+                        />
+                        <span>
+                            {mimirStatus?.recording_active
+                                ? "Recording live…"
+                                : mimirStatus?.available
+                                  ? "Open Mimir sessions"
+                                  : "Connect Mimir"}
+                        </span>
+                    </span>
+                    <span
+                        className={`h-2 w-2 rounded-full ${
+                            mimirStatus?.recording_active
+                                ? "bg-danger"
+                                : mimirStatus?.available
+                                  ? "bg-ok"
+                                  : "bg-mute/50"
+                        }`}
+                    />
+                </Button>
+            </div>
 
             {/* advisories */}
             {status && status.advisories.length > 0 && (

@@ -1,5 +1,16 @@
 import { type ChangeEvent, type DragEvent, type FormEvent, type KeyboardEvent, useEffect, useRef, useState } from "react";
-import { BookOpen, FileText, Mic, MicOff, Paperclip, SendHorizonal, Square, X } from "lucide-react";
+import {
+    BookOpen,
+    FileAudio,
+    FileText,
+    Mic,
+    MicOff,
+    Paperclip,
+    RefreshCw,
+    SendHorizonal,
+    Square,
+    X,
+} from "lucide-react";
 import { useAppStore } from "../store";
 import {
     type MicRecorder,
@@ -25,6 +36,13 @@ export function ChatInput() {
     const removeSessionFile = useAppStore((s) => s.removeSessionFile);
     const useKnowledge = useAppStore((s) => s.useKnowledge);
     const setUseKnowledge = useAppStore((s) => s.setUseKnowledge);
+    const mimirStatus = useAppStore((s) => s.mimirStatus);
+    const activeMimirSession = useAppStore((s) => s.activeMimirSession);
+    const setMimirPanelOpen = useAppStore((s) => s.setMimirPanelOpen);
+    const attachMimirSession = useAppStore((s) => s.attachMimirSession);
+    const attachMimirLive = useAppStore((s) => s.attachMimirLive);
+    const clearActiveMimirSession = useAppStore((s) => s.clearActiveMimirSession);
+    const [refreshingMimir, setRefreshingMimir] = useState(false);
 
     const [text, setText] = useState("");
     const [uploadErr, setUploadErr] = useState<string | null>(null);
@@ -163,7 +181,65 @@ export function ChatInput() {
                     </button>
                 )}
 
-                {sessionFiles.map((f) => (
+                <button
+                    type="button"
+                    onClick={() => setMimirPanelOpen(true)}
+                    className={`inline-flex items-center gap-1.5 rounded-md border px-2 py-0.5 text-xs transition-colors ${
+                        activeMimirSession
+                            ? "border-accent bg-accent/15 text-accent"
+                            : "border-line-soft bg-bg-2 text-dim hover:text-fg"
+                    }`}
+                    title="Connect directly to Mimir over local MCP to pull transcripts or save summaries"
+                >
+                    <FileAudio className="h-3 w-3" />
+                    <span>Mimir</span>
+                    {mimirStatus?.available && (
+                        <span
+                            className={`h-1.5 w-1.5 rounded-full ${
+                                mimirStatus.recording_active ? "animate-pulse bg-danger" : "bg-ok"
+                            }`}
+                        />
+                    )}
+                </button>
+
+                {activeMimirSession && (
+                    <span className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] text-fg">
+                        <span className="max-w-44 truncate">Mimir: {activeMimirSession.title}</span>
+                        <button
+                            type="button"
+                            disabled={refreshingMimir}
+                            onClick={async () => {
+                                setRefreshingMimir(true);
+                                try {
+                                    if (activeMimirSession.isLive) {
+                                        await attachMimirLive();
+                                    } else {
+                                        await attachMimirSession(activeMimirSession.id, activeMimirSession.title);
+                                    }
+                                } finally {
+                                    setRefreshingMimir(false);
+                                }
+                            }}
+                            className="rounded p-0.5 text-dim hover:bg-accent/20 hover:text-fg"
+                            title="Refresh transcript from Mimir MCP"
+                            aria-label="Refresh Mimir transcript"
+                        >
+                            <RefreshCw className={`h-3 w-3 ${refreshingMimir ? "animate-spin" : ""}`} />
+                        </button>
+                        <button
+                            type="button"
+                            onClick={() => void clearActiveMimirSession()}
+                            className="rounded p-0.5 text-dim hover:bg-accent/20 hover:text-fg"
+                            aria-label="Detach Mimir transcript"
+                        >
+                            <X className="h-3 w-3" />
+                        </button>
+                    </span>
+                )}
+
+                {sessionFiles
+                    .filter((f) => f.id !== activeMimirSession?.docId)
+                    .map((f) => (
                     <span
                         key={f.id}
                         className="inline-flex items-center gap-1 rounded-md border border-accent/40 bg-accent/10 px-2 py-0.5 text-[11px] text-fg"

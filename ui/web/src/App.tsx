@@ -5,6 +5,7 @@ import { Sidebar } from "./components/Sidebar";
 import { MessageList } from "./components/MessageList";
 import { ChatInput } from "./components/ChatInput";
 import { BridgePanel } from "./components/BridgePanel";
+import { MimirPanel } from "./components/MimirPanel";
 import { ConfirmDialogHost } from "./components/ui/confirm-dialog";
 import { TooltipProvider } from "./components/ui/tooltip";
 
@@ -41,6 +42,7 @@ export default function App() {
                 </main>
             </div>
             <BridgePanel />
+            <MimirPanel />
             <ConfirmDialogHost />
         </TooltipProvider>
     );
