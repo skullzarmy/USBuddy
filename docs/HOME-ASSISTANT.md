@@ -77,10 +77,7 @@ response_variable: decision
 
 ## USBuddy × Mimir (100% Local Meeting Notes)
 
-Pair USBuddy with **[Mimir](https://github.com/skullzarmy/Mimir)** (dual-channel mic + system audio meeting transcription powered by **Whistle AI**) for a 100% local, zero-telemetry Fathom alternative:
-1. Choose **USBuddy × Mimir (Meeting Notes)** in the installer (or run `usbuddy-installer-cli profile set <drive> mimir-meetings`).
-2. Record calls locally with Mimir (`mimir start --tail`).
-3. Select the built-in **Mimir Meeting Notes** persona in USBuddy Chat, drop your Mimir transcript in (RAM-only), and generate summaries, key decisions, and action items offline.
+Pair USBuddy with **[Mimir](https://github.com/skullzarmy/Mimir)** (dual-channel mic + system audio transcription powered by **Whistle AI**) over **Mimir MCP** (`mimir connect` / `mimir mcp`) and USBuddy's loopback `/v1` or `/v1/messages` bridge (`127.0.0.1:8765`) so your local LLM reads transcripts (`get_transcript`, `get_live_transcript`) and stores summaries (`save_summary`) offline with zero manual file drops. See [Offline Meeting Notes with Mimir](MIMIR-MEETINGS.md).
 
 ---
 
