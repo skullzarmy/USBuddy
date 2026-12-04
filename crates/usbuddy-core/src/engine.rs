@@ -456,7 +456,10 @@ fn extract_zip(archive: &Path, dest: &Path) -> Result<ExtractReport> {
         if entry.is_dir() {
             continue;
         }
-        let in_name = entry.name().to_string();
+        let in_name = entry
+            .name()
+            .map_err(|e| UsbBuddyError::Io(io::Error::other(e)))?
+            .into_owned();
         let file_name = Path::new(&in_name)
             .file_name()
             .map(|s| s.to_owned())
