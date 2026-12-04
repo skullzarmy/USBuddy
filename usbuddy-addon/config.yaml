@@ -1,5 +1,5 @@
 name: USBuddy Local AI
-version: "0.1.7"
+version: "0.1.8"
 slug: usbuddy
 stage: experimental
 description: Local LLM (Ollama + OpenAI) and Wyoming Voice off your USBuddy stick
@@ -32,6 +32,7 @@ options:
   wyoming_stt_port: 10300
   wyoming_tts_port: 10200
   auto_install_integration: true
+  auto_update_stick: false
 schema:
   drive_path: str?
   preload_model: str?
@@ -41,3 +42,4 @@ schema:
   wyoming_stt_port: int(0,65535)
   wyoming_tts_port: int(0,65535)
   auto_install_integration: bool
+  auto_update_stick: bool

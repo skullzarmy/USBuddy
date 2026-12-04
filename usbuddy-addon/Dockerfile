@@ -11,6 +11,7 @@ ENV DEBIAN_FRONTEND=noninteractive
 # - jq to parse Home Assistant's /data/options.json
 RUN apt-get update && apt-get install -y --no-install-recommends \
       ca-certificates \
+      curl \
       jq \
       libayatana-appindicator3-1 \
       libgomp1 \
