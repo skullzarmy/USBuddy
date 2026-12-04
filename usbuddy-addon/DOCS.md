@@ -107,6 +107,7 @@ idle_timeout_secs: 0
 wyoming_stt_port: 10300
 wyoming_tts_port: 10200
 auto_install_integration: true
+auto_update_stick: false
 ```
 
 | Option | Type | Default | Description |
@@ -119,6 +120,7 @@ auto_install_integration: true
 | `wyoming_stt_port` | integer (`0`–`65535`) | `10300` | TCP port for the Wyoming speech-to-text server. Set to `0` to disable Wyoming STT. If you change this value, update the matching host port mapping in the **Network** section of the Configuration tab. |
 | `wyoming_tts_port` | integer (`0`–`65535`) | `10200` | TCP port for the Wyoming text-to-speech server. Set to `0` to disable Wyoming TTS. If you change this value, update the matching host port mapping in the **Network** section of the Configuration tab. |
 | `auto_install_integration` | boolean | `true` | Automatically installs and updates `custom_components/usbuddy` inside your Home Assistant config directory so `usbuddy.decide` (System-1) and `usbuddy.sync_keywords` (Whistle entity biasing) work with zero manual file copying or HACS. Restart Home Assistant once after the first install, then add **USBuddy Local AI** under **Settings -> Devices & Services**. |
+| `auto_update_stick` | boolean | `false` | Opt-in in-place stick updater (off by default to keep zero outbound traffic). When enabled, checks GitHub Releases on add-on startup, verifies `SHA256SUMS.txt` + runs `--version`, atomically stages `versions/<new>/` while preserving `previous` in `current.json` for rollback, and boots the new runtime without unplugging the stick. Falls back cleanly when offline. |
 
 ---
 

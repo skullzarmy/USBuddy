@@ -44,6 +44,13 @@ configuration:
       Assistant config directory so usbuddy.decide (System-1) and
       usbuddy.sync_keywords (Whistle entity biasing) work without manual copying
       or HACS. Restart Home Assistant once after initial install.
+  auto_update_stick:
+    name: Auto-Update USBuddy Runtime on Stick (GitHub Releases)
+    description: >-
+      Opt-in (off by default to stay offline-only). When enabled, checks GitHub
+      Releases on add-on startup, verifies SHA256SUMS.txt, atomically stages
+      versions/<new>/ with rollback preserved in current.json, and updates the
+      stick in place without unplugging. Falls back cleanly when offline.
 network:
   8765/tcp: Ollama + OpenAI LLM API
   10300/tcp: Wyoming Speech-to-Text (STT)

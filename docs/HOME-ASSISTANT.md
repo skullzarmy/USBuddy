@@ -163,6 +163,7 @@ On the add-on's **Configuration** tab you can tune:
 | `wyoming_stt_port` | `10300` | Wyoming STT TCP port (`0` disables STT). Update the Network port mapping if changed. |
 | `wyoming_tts_port` | `10200` | Wyoming TTS TCP port (`0` disables TTS). Update the Network port mapping if changed. |
 | `auto_install_integration` | `true` | Automatically installs/updates `custom_components/usbuddy` into your HA config directory (no manual copying or HACS required). Restart HA once after initial install. |
+| `auto_update_stick` | `false` | Opt-in in-place stick updater (off by default to stay offline-only). Checks GitHub Releases on add-on startup, verifies `SHA256SUMS.txt`, atomically stages `versions/<new>/` + flips `current.json` with `previous` rollback, and boots the updated runtime without unplugging. |
 
 ---
 
