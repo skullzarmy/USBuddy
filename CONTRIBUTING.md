@@ -20,7 +20,7 @@ Read [README.md](README.md) and [docs/ARCHITECTURE.md](docs/ARCHITECTURE.md) bef
 | `site` | Independent VitePress documentation site for GitHub Pages. Pulls canonical `docs/*.md`, root community docs, and model/voice catalogs at build time so nothing drifts and Rust builds stay unaffected. |
 | `xtask` | Maintainer utilities (`catalog-fetch` for regenerating the catalog from `seed.toml`, `version-check` for release gating). |
 | `usbuddy-addon` + `repository.yaml` | Home Assistant Supervisor add-on repository definition and add-on container files. |
-| `integrations/homeassistant` | Optional companion Home Assistant custom component (`custom_components/usbuddy`). |
+| `custom_components/usbuddy` + `hacs.json` | Optional companion Home Assistant integration (1-click HACS installable and auto-installed by `usbuddy-addon`). |
 | `extensions/browser` | Opt-in unpacked Manifest V3 browser side panel extension. |
 | `docs` | Canonical Markdown user and technical guides. |
 

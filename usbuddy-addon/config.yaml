@@ -1,5 +1,5 @@
 name: USBuddy Local AI
-version: "0.1.6"
+version: "0.1.7"
 slug: usbuddy
 stage: experimental
 description: Local LLM (Ollama + OpenAI) and Wyoming Voice off your USBuddy stick
@@ -22,15 +22,22 @@ ports_description:
 map:
   - media:rw
   - share:ro
+  - homeassistant_config:rw
 options:
   drive_path: ""
   preload_model: "auto"
+  context_length: 4096
+  kv_cache_type: "q8_0"
   idle_timeout_secs: 0
   wyoming_stt_port: 10300
   wyoming_tts_port: 10200
+  auto_install_integration: true
 schema:
   drive_path: str?
   preload_model: str?
+  context_length: int(1024,65536)
+  kv_cache_type: list(auto|q8_0|q4_0|f16)
   idle_timeout_secs: int(0,86400)
   wyoming_stt_port: int(0,65535)
   wyoming_tts_port: int(0,65535)
+  auto_install_integration: bool

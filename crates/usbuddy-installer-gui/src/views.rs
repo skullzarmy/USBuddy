@@ -2685,25 +2685,42 @@ impl App {
                         );
                         ui.add_space(18.0);
 
-                        let can_eject = self
-                            .storage_profile
-                            .as_ref()
-                            .is_some_and(|p| p.is_removable);
+                        let can_eject = ready
+                            .drive_root
+                            .as_deref()
+                            .is_some_and(|root| self.is_drive_ejectable(root));
                         let busy_now = self.job_running || self.queue.has_active_work();
+                        let eject_primary = self.drive_profile == DriveProfile::HomeAssistant;
                         ui.horizontal(|ui| {
-                            if let Some(root) = ready.drive_root.as_ref()
-                                && primary_button(ui, true, "Open Drive Folder").clicked()
-                            {
-                                self.action_reveal_drive(root.clone());
-                            }
-                            if can_eject
-                                && secondary_button(ui, !busy_now, "Eject Drive")
+                            if can_eject && eject_primary {
+                                if primary_button(ui, !busy_now, "Safely Eject Drive")
                                     .on_disabled_hover_text(
                                         "Wait for active downloads or installs to finish before ejecting.",
                                     )
                                     .clicked()
-                            {
-                                self.action_eject_drive();
+                                {
+                                    self.action_eject_drive();
+                                }
+                                if let Some(root) = ready.drive_root.as_ref()
+                                    && secondary_button(ui, true, "Open Drive Folder").clicked()
+                                {
+                                    self.action_reveal_drive(root.clone());
+                                }
+                            } else {
+                                if let Some(root) = ready.drive_root.as_ref()
+                                    && primary_button(ui, true, "Open Drive Folder").clicked()
+                                {
+                                    self.action_reveal_drive(root.clone());
+                                }
+                                if can_eject
+                                    && secondary_button(ui, !busy_now, "Safely Eject Drive")
+                                        .on_disabled_hover_text(
+                                            "Wait for active downloads or installs to finish before ejecting.",
+                                        )
+                                        .clicked()
+                                {
+                                    self.action_eject_drive();
+                                }
                             }
                         });
                     } else {
@@ -2952,6 +2969,38 @@ impl App {
         }
         r.drive_root = Some(layout.root().to_path_buf());
         r
+    }
+
+    /// Returns true whenever `root` looks like a removable or external mount
+    /// that can be safely ejected (handles macOS `/Volumes/<drive>` SSDs and
+    /// USB-C NVMe enclosures that report `is_removable == false` in sysinfo).
+    fn is_drive_ejectable(&self, root: &std::path::Path) -> bool {
+        if self
+            .storage_profile
+            .as_ref()
+            .is_some_and(|p| p.is_removable)
+        {
+            return true;
+        }
+        let s = root.to_string_lossy();
+        #[cfg(target_os = "macos")]
+        {
+            s.starts_with("/Volumes/") && s.len() > "/Volumes/".len()
+        }
+        #[cfg(target_os = "linux")]
+        {
+            s.starts_with("/media/") || s.starts_with("/run/media/") || s.starts_with("/mnt/")
+        }
+        #[cfg(target_os = "windows")]
+        {
+            let bytes = s.as_bytes();
+            bytes.len() >= 2 && bytes[1] == b':' && !bytes[0].eq_ignore_ascii_case(&b'C')
+        }
+        #[cfg(not(any(target_os = "macos", target_os = "linux", target_os = "windows")))]
+        {
+            let _ = s;
+            false
+        }
     }
 
     fn action_reveal_drive(&mut self, root: PathBuf) {

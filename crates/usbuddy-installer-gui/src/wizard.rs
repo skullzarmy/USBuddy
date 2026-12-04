@@ -1748,12 +1748,15 @@ fn render_choice_row(
             });
         });
 
-    ui.interact(
+    let resp = ui.interact(
         frame_resp.response.rect,
         egui::Id::new(id),
         egui::Sense::click(),
-    )
-    .clicked()
+    );
+    if resp.hovered() {
+        ui.ctx().set_cursor_icon(egui::CursorIcon::PointingHand);
+    }
+    resp.clicked()
 }
 
 fn render_optional_toggle_row(

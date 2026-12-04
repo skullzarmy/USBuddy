@@ -51,12 +51,20 @@ In Home Assistant, go to **Settings → Devices & Services → Add Integration �
 
 Then select USBuddy for **Conversation agent**, **Speech-to-text**, and **Text-to-speech** under **Settings → Voice Assistants → Assist**!
 
-### Optional Companion HA Integration (`custom_components/usbuddy`)
+### Optional Companion HA Integration (`usbuddy.decide` & `usbuddy.sync_keywords`)
+
 Built-in Home Assistant **Ollama** + **Wyoming Protocol** cover Assist (LLM, Needle 3 tool calls, Whistle/Whisper STT, Piper/Kokoro TTS) with zero custom components. To unlock **System-1 Decisions (`Laya` / `Liquid d1-omni`)** and **1-click Whistle entity-name biasing** inside Home Assistant Automations:
 
-1. Copy `integrations/homeassistant/custom_components/usbuddy/` into `/config/custom_components/usbuddy/` and restart Home Assistant.
-2. Go to **Settings → Devices & Services → Add Integration → USBuddy Local AI (Experimental)** and enter `http://<usbuddy-host>:8765`.
-3. Use the two native HA actions in any automation or Developer Tools → Actions:
+- **Home Assistant OS (automatic, zero manual steps):** The **USBuddy Local AI** add-on ships with `auto_install_integration: true` enabled by default. When the add-on starts, it automatically installs and updates `custom_components/usbuddy` in your Home Assistant config directory. Restart Home Assistant once after the initial install, then add **USBuddy Local AI** via the button below.
+- **Home Assistant Container / Core (1-click via HACS):**
+
+[![Open your Home Assistant instance and open a repository inside the Home Assistant Community Store.](https://my.home-assistant.io/badges/hacs_repository.svg)](https://my.home-assistant.io/redirect/hacs_repository/?owner=skullzarmy&repository=USBuddy&category=integration)
+
+Then click to add the integration:
+
+[![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=usbuddy)
+
+Enter `http://<usbuddy-host>:8765` (or `http://localhost:8765` on HAOS), then use the two native HA actions in any automation or **Developer Tools → Actions**:
    - **`usbuddy.sync_keywords`**: pulls your HA area and entity names (`light`, `switch`, `fan`, `climate`, `cover`, `lock`, `media_player`, `scene`, etc.) and pushes them into Whistle's `whistle_keywords` biasing list.
    - **`usbuddy.decide`**: runs zero-token calibrated `Choice` / `Score` / `Noul` decisions on **Laya** or **Liquid d1-omni**, with optional live **`camera_entity`** snapshots:
 
@@ -147,11 +155,14 @@ On the add-on's **Configuration** tab you can tune:
 
 | Option | Default | Notes |
 | --- | --- | --- |
-| `drive_path` | `""` | Leave blank to auto-detect `current.json` under `/media`, `/share`, or `/mnt`, or set an explicit path such as `/media/USBuddy`. |
+| `drive_path` | `""` | Leave blank to auto-detect `current.json` under `/media`, `/share`, or `/mnt`, or set an explicit path such as `/media/AIstick`. |
 | `preload_model` | `"auto"` | `"auto"` warms up the default model on boot, a specific catalog model ID pins that model, or `"none"` loads lazily on first request. |
+| `context_length` | `4096` | Context window in tokens (`1024`–`65536`). `4096` fits comfortably on 4 GB Raspberry Pis; raise to `8192`–`16384` on 8 GB+ hosts. USBuddy steps down automatically if RAM is tight. |
+| `kv_cache_type` | `"q8_0"` | `q8_0` (recommended) cuts context RAM nearly in half, `q4_0` saves more on 4 GB boards, `f16` uses full precision, `auto` selects `q8_0` on `< 8 GB` hosts. |
 | `idle_timeout_secs` | `0` | `0` keeps the LLM pinned in RAM for instant Assist latency. Set `300`–`900` on tight 4 GB machines to release RAM between bursts. |
 | `wyoming_stt_port` | `10300` | Wyoming STT TCP port (`0` disables STT). Update the Network port mapping if changed. |
 | `wyoming_tts_port` | `10200` | Wyoming TTS TCP port (`0` disables TTS). Update the Network port mapping if changed. |
+| `auto_install_integration` | `true` | Automatically installs/updates `custom_components/usbuddy` into your HA config directory (no manual copying or HACS required). Restart HA once after initial install. |
 
 ---
 

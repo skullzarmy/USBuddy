@@ -5778,7 +5778,7 @@ checksum = "daf8dba3b7eb870caf1ddeed7bc9d2a049f3cfdfae7cb521b087cc33ae4c49da"
 
 [[package]]
 name = "usbuddy-core"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "argon2",
  "base64",
@@ -5805,7 +5805,7 @@ dependencies = [
 
 [[package]]
 name = "usbuddy-installer-cli"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "clap",
@@ -5820,7 +5820,7 @@ dependencies = [
 
 [[package]]
 name = "usbuddy-installer-gui"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "clap",
  "eframe",
@@ -5836,7 +5836,7 @@ dependencies = [
 
 [[package]]
 name = "usbuddy-installer-tui"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "clap",
@@ -5851,7 +5851,7 @@ dependencies = [
 
 [[package]]
 name = "usbuddy-runtime"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "axum",
@@ -7092,7 +7092,7 @@ checksum = "3ae8337f8a065cfc972643663ea4279e04e7256de865aa66fe25cec5fb912d3f"
 
 [[package]]
 name = "xtask"
-version = "0.1.6"
+version = "0.1.7"
 dependencies = [
  "anyhow",
  "clap",

@@ -1,0 +1,19 @@
+{
+  "config": {
+    "step": {
+      "user": {
+        "title": "Connect to USBuddy Local AI",
+        "description": "Enter your USBuddy runtime URL to unlock System-1 Decisions (Laya / Liquid d1-omni) and automatic Whistle STT keyword syncing.",
+        "data": {
+          "url": "USBuddy URL (e.g. http://127.0.0.1:8765)"
+        }
+      }
+    },
+    "error": {
+      "cannot_connect": "Could not reach USBuddy /api/version. Check that USBuddy is running with Home Assistant mode enabled."
+    },
+    "abort": {
+      "already_configured": "This USBuddy instance is already configured."
+    }
+  }
+}

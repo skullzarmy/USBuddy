@@ -101,18 +101,24 @@ Configure these on the add-on's **Configuration** tab:
 ```yaml
 drive_path: ""
 preload_model: "auto"
+context_length: 4096
+kv_cache_type: "q8_0"
 idle_timeout_secs: 0
 wyoming_stt_port: 10300
 wyoming_tts_port: 10200
+auto_install_integration: true
 ```
 
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
-| `drive_path` | string (optional) | `""` | Explicit mount path to the USBuddy drive (for example `/media/USBuddy`). Leave blank to auto-detect any mounted drive containing `current.json` under `/media`, `/share`, or `/mnt`. |
-| `preload_model` | string (optional) | `"auto"` | Model to warm up at startup so the first voice command has no cold-load delay. Use `"auto"` to preload the active/default model, a specific catalog model ID (for example `"qwen3.5-2b-instruct-q4_k_m"`), or `"none"` to load lazily on the first request. |
+| `drive_path` | string (optional) | `""` | Explicit mount path to the USBuddy drive (for example `/media/AIstick`). Leave blank to auto-detect any mounted drive containing `current.json` under `/media`, `/share`, or `/mnt`. |
+| `preload_model` | string (optional) | `"auto"` | Model to warm up at startup so the first voice command has no cold-load delay. Use `"auto"` to preload the active/default model, a specific catalog model ID (for example `"qwen3.5-0.8b-q4_k_m"`), or `"none"` to load lazily on the first request. |
+| `context_length` | integer (`1024`–`65536`) | `4096` | Maximum context window in tokens. `4096` is ideal on 4 GB Raspberry Pis / HA Green; raise to `8192`–`16384` on 8 GB+ hosts. USBuddy automatically steps this down if RAM is tight. |
+| `kv_cache_type` | `auto` / `q8_0` / `q4_0` / `f16` | `"q8_0"` | KV-cache quantization. `q8_0` cuts context memory nearly in half with negligible quality loss; `q4_0` saves even more on 4 GB boards; `f16` uses full precision. |
 | `idle_timeout_secs` | integer (`0`–`86400`) | `0` | Seconds of inactivity before unloading the LLM from RAM. `0` keeps the model pinned in memory for instant Assist responses. Set to `300`–`900` on tight 4 GB machines if you want RAM freed between bursts. |
 | `wyoming_stt_port` | integer (`0`–`65535`) | `10300` | TCP port for the Wyoming speech-to-text server. Set to `0` to disable Wyoming STT. If you change this value, update the matching host port mapping in the **Network** section of the Configuration tab. |
 | `wyoming_tts_port` | integer (`0`–`65535`) | `10200` | TCP port for the Wyoming text-to-speech server. Set to `0` to disable Wyoming TTS. If you change this value, update the matching host port mapping in the **Network** section of the Configuration tab. |
+| `auto_install_integration` | boolean | `true` | Automatically installs and updates `custom_components/usbuddy` inside your Home Assistant config directory so `usbuddy.decide` (System-1) and `usbuddy.sync_keywords` (Whistle entity biasing) work with zero manual file copying or HACS. Restart Home Assistant once after the first install, then add **USBuddy Local AI** under **Settings -> Devices & Services**. |
 
 ---
 
@@ -128,7 +134,7 @@ Power-user settings live on the USB stick itself so they follow the drive across
   - `needle_reply_mode = "fast-confirm"`: skips waking a gigabyte LLM for simple device commands and speaks an instant deterministic confirmation. Ideal on 2–4 GB Pis.
 - **Whistle keyword biasing** (`.usbuddy/voice.toml`):
   - `whistle_keywords = ["kitchen", "thermostat", "living room", ...]` improves accuracy for unusual room and entity names.
-  - Or install the optional companion integration (`integrations/homeassistant/custom_components/usbuddy/`) to call `usbuddy.sync_keywords` automatically from an automation and unlock `usbuddy.decide` for System-1 decision models (`laya-q8_0` and `liquid-d1-omni-600m-q8_0` with live `camera_entity` snapshots).
+  - With `auto_install_integration: true` (on by default), restart Home Assistant once and add **USBuddy Local AI** under **Settings -> Devices & Services** to call `usbuddy.sync_keywords` automatically from an automation and unlock `usbuddy.decide` for System-1 decision models (`laya-q8_0` and `liquid-d1-omni-600m-q8_0` with live `camera_entity` snapshots).
 
 Full details and YAML automation examples: https://skullzarmy.github.io/USBuddy/docs/home-assistant
 
