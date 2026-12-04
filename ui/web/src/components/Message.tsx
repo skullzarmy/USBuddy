@@ -1,6 +1,7 @@
 import { useEffect, useRef, useState } from "react";
-import { Brain, Check, Pencil, RotateCcw, X } from "lucide-react";
+import { Brain, Check, FileAudio, Pencil, RotateCcw, X } from "lucide-react";
 import { decodeDataCode, renderMarkdown } from "../lib/markdown";
+import { saveMimirSummaryApi } from "../lib/mimir";
 import { useAppStore, type UiMessage } from "../store";
 import { Button } from "./ui/button";
 
@@ -35,9 +36,11 @@ export function Message({ message }: { message: UiMessage }) {
     const llamaRunning = useAppStore((s) => s.llamaRunning);
     const editAndResend = useAppStore((s) => s.editAndResend);
     const regenerate = useAppStore((s) => s.regenerate);
+    const activeMimirSession = useAppStore((s) => s.activeMimirSession);
 
     const [editing, setEditing] = useState(false);
     const [draft, setDraft] = useState(message.content);
+    const [mimirSaveState, setMimirSaveState] = useState<"idle" | "saving" | "saved" | "error">("idle");
 
     const isUser = message.role === "user";
     const source = message.content || (message.streaming ? "" : (message.placeholder ?? ""));
@@ -144,14 +147,58 @@ export function Message({ message }: { message: UiMessage }) {
                                     <Pencil className="h-3 w-3" /> Edit
                                 </button>
                             ) : (
-                                <button
-                                    type="button"
-                                    onClick={() => void regenerate(message.key)}
-                                    className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-mute hover:bg-elev hover:text-fg"
-                                    title="Regenerate response"
-                                >
-                                    <RotateCcw className="h-3 w-3" /> Regenerate
-                                </button>
+                                <>
+                                    <button
+                                        type="button"
+                                        onClick={() => void regenerate(message.key)}
+                                        className="inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] text-mute hover:bg-elev hover:text-fg"
+                                        title="Regenerate response"
+                                    >
+                                        <RotateCcw className="h-3 w-3" /> Regenerate
+                                    </button>
+                                    {activeMimirSession && answer.trim() && (
+                                        <button
+                                            type="button"
+                                            disabled={mimirSaveState === "saving"}
+                                            onClick={async () => {
+                                                setMimirSaveState("saving");
+                                                try {
+                                                    await saveMimirSummaryApi(activeMimirSession.id, answer.trim(), {
+                                                        title: activeMimirSession.isLive
+                                                            ? undefined
+                                                            : activeMimirSession.title,
+                                                    });
+                                                    setMimirSaveState("saved");
+                                                    setTimeout(() => setMimirSaveState("idle"), 2500);
+                                                } catch {
+                                                    setMimirSaveState("error");
+                                                    setTimeout(() => setMimirSaveState("idle"), 2500);
+                                                }
+                                            }}
+                                            className={`inline-flex items-center gap-1 rounded px-1.5 py-0.5 text-[11px] hover:bg-elev ${
+                                                mimirSaveState === "saved"
+                                                    ? "text-ok"
+                                                    : mimirSaveState === "error"
+                                                      ? "text-danger"
+                                                      : "text-accent hover:text-fg"
+                                            }`}
+                                            title={`Save this summary directly to Mimir session "${activeMimirSession.title}" via MCP`}
+                                        >
+                                            {mimirSaveState === "saved" ? (
+                                                <Check className="h-3 w-3" />
+                                            ) : (
+                                                <FileAudio className="h-3 w-3" />
+                                            )}
+                                            {mimirSaveState === "saving"
+                                                ? "Saving to Mimir…"
+                                                : mimirSaveState === "saved"
+                                                  ? "Saved to Mimir"
+                                                  : mimirSaveState === "error"
+                                                    ? "Save failed"
+                                                    : "Save summary to Mimir"}
+                                        </button>
+                                    )}
+                                </>
                             )}
                         </div>
                     )}

@@ -77,7 +77,7 @@ response_variable: decision
 
 ## USBuddy × Mimir (100% Local Meeting Notes)
 
-Pair USBuddy with **[Mimir](https://github.com/skullzarmy/Mimir)** (dual-channel mic + system audio transcription powered by **Whistle AI**) over **Mimir MCP** (`mimir connect` / `mimir mcp`) and USBuddy's loopback `/v1` or `/v1/messages` bridge (`127.0.0.1:8765`) so your local LLM reads transcripts (`get_transcript`, `get_live_transcript`) and stores summaries (`save_summary`) offline with zero manual file drops. See [Offline Meeting Notes with Mimir](MIMIR-MEETINGS.md).
+USBuddy Chat includes a built-in **Mimir MCP client** that connects directly to **[Mimir](https://github.com/skullzarmy/Mimir)** (`127.0.0.1:7331/mcp` or `mimir mcp` stdio) so you can record calls, search and pull transcripts into RAM, summarize locally, and write summaries back via `save_summary` right inside USBuddy's own UI. See [Offline Meeting Notes with Mimir](MIMIR-MEETINGS.md).
 
 ---
 

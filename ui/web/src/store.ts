@@ -35,6 +35,19 @@ import {
     uploadSessionFileApi,
 } from "./lib/api";
 import type { ArchMeta } from "./lib/api";
+import {
+    type MimirStatus,
+    attachMimirLiveApi,
+    attachMimirSessionApi,
+    fetchMimirStatus,
+} from "./lib/mimir";
+
+export interface ActiveMimirSession {
+    id: string;
+    title: string;
+    docId: string;
+    isLive?: boolean;
+}
 
 export interface UiModel {
     id: string;
@@ -85,6 +98,11 @@ interface AppStore {
     bridge: BridgeInfo | null;
     bridgePanelOpen: boolean;
 
+    // --- native Mimir MCP integration ---
+    mimirStatus: MimirStatus | null;
+    mimirPanelOpen: boolean;
+    activeMimirSession: ActiveMimirSession | null;
+
     // --- vault, diagnostics, presets, session RAG, offline knowledge ---
     kvCacheType: KvCacheType;
     speculativeDecoding: boolean;
@@ -127,6 +145,12 @@ interface AppStore {
     setBridgeCtxTokens: (tokens: number) => Promise<void>;
     rotateBridgeKey: () => Promise<void>;
     setBridgePanelOpen: (open: boolean) => void;
+    refreshMimirStatus: () => Promise<MimirStatus>;
+    setMimirPanelOpen: (open: boolean) => void;
+    attachMimirSession: (sessionId: string, title?: string) => Promise<void>;
+    attachMimirLive: () => Promise<void>;
+    summarizeMimirSession: (sessionId: string, title?: string) => Promise<void>;
+    clearActiveMimirSession: () => Promise<void>;
     quit: (eject: boolean) => Promise<void>;
 }
 
@@ -292,6 +316,9 @@ export const useAppStore = create<AppStore>((set, get) => {
         currentChatId: null,
         bridge: null,
         bridgePanelOpen: false,
+        mimirStatus: null,
+        mimirPanelOpen: false,
+        activeMimirSession: null,
         kvCacheType: "f16",
         speculativeDecoding: false,
         vaultEnabled: false,
@@ -305,7 +332,7 @@ export const useAppStore = create<AppStore>((set, get) => {
 
         boot: async () => {
             try {
-                const [status, prefs, chats, bridge, prompts, vault, sessionFiles] = await Promise.all([
+                const [status, prefs, chats, bridge, prompts, vault, sessionFiles, mimirStatus] = await Promise.all([
                     fetchStatus(),
                     fetchPrefs(),
                     fetchChats(),
@@ -313,6 +340,7 @@ export const useAppStore = create<AppStore>((set, get) => {
                     fetchPrompts(),
                     fetchVault(),
                     fetchSessionFiles(),
+                    fetchMimirStatus(),
                 ]);
                 const models = buildModels(status);
                 const { selectedModelId } = get();
@@ -331,6 +359,7 @@ export const useAppStore = create<AppStore>((set, get) => {
                     speculativeDecoding: !!prefs.speculative_decoding,
                     savedChats: chats,
                     bridge,
+                    mimirStatus,
                     prompts,
                     vaultEnabled: vault.enabled,
                     vaultUnlocked: vault.unlocked,
@@ -518,12 +547,15 @@ export const useAppStore = create<AppStore>((set, get) => {
 
         removeSessionFile: async (id) => {
             await deleteSessionFileApi(id);
-            set((s) => ({ sessionFiles: s.sessionFiles.filter((f) => f.id !== id) }));
+            set((s) => ({
+                sessionFiles: s.sessionFiles.filter((f) => f.id !== id),
+                activeMimirSession: s.activeMimirSession?.docId === id ? null : s.activeMimirSession,
+            }));
         },
 
         clearSessionFiles: async () => {
             await clearSessionFilesApi();
-            set({ sessionFiles: [] });
+            set({ sessionFiles: [], activeMimirSession: null });
         },
 
         setUseKnowledge: (use) => set({ useKnowledge: use }),
@@ -606,6 +638,58 @@ export const useAppStore = create<AppStore>((set, get) => {
         },
 
         setBridgePanelOpen: (open) => set({ bridgePanelOpen: open }),
+
+        refreshMimirStatus: async () => {
+            const mimirStatus = await fetchMimirStatus();
+            set({ mimirStatus });
+            return mimirStatus;
+        },
+
+        setMimirPanelOpen: (open) => set({ mimirPanelOpen: open }),
+
+        attachMimirSession: async (sessionId, title) => {
+            const res = await attachMimirSessionApi(sessionId, { title });
+            const sessionFiles = await fetchSessionFiles();
+            const label = title?.trim() || `Session ${sessionId.slice(0, 8)}`;
+            set({
+                sessionFiles,
+                activeMimirSession: { id: sessionId, title: label, docId: res.doc.id, isLive: false },
+                statusLine: `Loaded Mimir transcript "${label}" via MCP (${res.doc.estimated_tokens} tokens in RAM).`,
+            });
+        },
+
+        attachMimirLive: async () => {
+            const res = await attachMimirLiveApi(80);
+            const sessionFiles = await fetchSessionFiles();
+            set({
+                sessionFiles,
+                activeMimirSession: { id: "latest", title: "Live transcript", docId: res.doc.id, isLive: true },
+                statusLine: `Loaded live Mimir transcript via MCP (${res.doc.estimated_tokens} tokens in RAM).`,
+            });
+        },
+
+        summarizeMimirSession: async (sessionId, title) => {
+            await get().attachMimirSession(sessionId, title);
+            const { prompts, llamaRunning } = get();
+            if (prompts.some((p) => p.id === "mimir-meeting-notes")) {
+                set({ selectedPromptId: "mimir-meeting-notes" });
+            }
+            if (llamaRunning) {
+                const label = title?.trim() || `session ${sessionId.slice(0, 8)}`;
+                await get().send(
+                    `Summarize the attached Mimir meeting transcript ("${label}") with an executive summary, key decisions, owner-tagged action items, and open questions.`,
+                );
+            }
+        },
+
+        clearActiveMimirSession: async () => {
+            const active = get().activeMimirSession;
+            if (active) {
+                await deleteSessionFileApi(active.docId).catch(() => {});
+                const sessionFiles = await fetchSessionFiles().catch(() => []);
+                set({ activeMimirSession: null, sessionFiles });
+            }
+        },
 
         quit: async (eject) => {
             if (inflight) inflight.abort();
