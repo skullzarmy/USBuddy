@@ -20,6 +20,10 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
       libxdo3 \
     && rm -rf /var/lib/apt/lists/*
 
+# Bundle the companion HA custom integration so run.sh can install/update it
+# automatically into /homeassistant/custom_components/usbuddy when enabled.
+COPY custom_components/usbuddy /opt/usbuddy-integration/usbuddy
+
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
 

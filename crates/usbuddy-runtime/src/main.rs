@@ -100,14 +100,27 @@ const CHAT_BODY_LIMIT_BYTES: usize = 10 * 1024 * 1024;
 /// error from the model.
 const BRIDGE_BODY_LIMIT_BYTES: usize = 32 * 1024 * 1024;
 
-/// Conservative KV-cache fallback (non-GQA worst case) for models whose GGUF
-/// header we couldn't parse. Matches the figure the UI's RAM preview uses, so
-/// the gate and the badge never disagree.
-const FALLBACK_KV_BYTES_PER_TOKEN: u64 = 524_288;
-
-/// Non-KV runtime overhead assumed by the RAM advisor for a llama-server
-/// process (weights and KV cache are accounted separately).
+/// Base non-KV runtime overhead assumed on 8 GB+ desktops/servers.
 const RUNTIME_OVERHEAD_BYTES: u64 = 512 * 1024 * 1024;
+/// Smaller non-KV runtime overhead budget on < 8 GB SBCs (Raspberry Pi 4, HA Green).
+const SBC_RUNTIME_OVERHEAD_BYTES: u64 = 256 * 1024 * 1024;
+
+fn runtime_overhead_for_host(memory: usbuddy_core::ram::MemorySnapshot) -> u64 {
+    if memory.total_bytes > 0 && memory.total_bytes < 8 * 1_073_741_824 {
+        SBC_RUNTIME_OVERHEAD_BYTES
+    } else {
+        RUNTIME_OVERHEAD_BYTES
+    }
+}
+
+fn parse_kv_cache_override(raw: Option<&str>) -> Option<KvCacheType> {
+    match raw?.trim().to_ascii_lowercase().as_str() {
+        "f16" => Some(KvCacheType::F16),
+        "q8_0" | "q8" => Some(KvCacheType::Q8_0),
+        "q4_0" | "q4" => Some(KvCacheType::Q4_0),
+        _ => None, // "auto" or empty -> adaptive default
+    }
+}
 
 /// Default idle-unload threshold in seconds. After this much inactivity the
 /// runtime SIGTERMs llama-server to release mlocked weights. Set to 0 via
@@ -174,6 +187,13 @@ enum RuntimeCommand {
         /// (defaults to voice-prefs.toml / 10200 when Home Assistant mode is active).
         #[arg(long)]
         wyoming_tts_port: Option<u16>,
+        /// Optional context window length override (in tokens) for bridge /
+        /// Home Assistant requests (clamped to fit available RAM).
+        #[arg(long)]
+        ctx_tokens: Option<u32>,
+        /// Optional KV-cache quantization override (`auto`, `f16`, `q8_0`, `q4_0`).
+        #[arg(long)]
+        kv_cache_type: Option<String>,
     },
     /// Print drive and catalog state to stdout without starting the server.
     Inspect {
@@ -239,6 +259,8 @@ struct RuntimeState {
     /// Ollama-compatible Home Assistant routes for this session without
     /// mutating `runtime-prefs.toml` on disk.
     ha_override: bool,
+    ctx_override: Option<u32>,
+    kv_override: Option<KvCacheType>,
     wyoming_stt_running: Arc<std::sync::atomic::AtomicBool>,
     wyoming_tts_running: Arc<std::sync::atomic::AtomicBool>,
 }
@@ -293,6 +315,8 @@ fn main() -> anyhow::Result<()> {
             idle_timeout_secs,
             wyoming_stt_port,
             wyoming_tts_port,
+            ctx_tokens,
+            kv_cache_type,
         } => run_serve(ServeOptions {
             drive,
             bind,
@@ -304,6 +328,8 @@ fn main() -> anyhow::Result<()> {
             idle_timeout_secs,
             wyoming_stt_port,
             wyoming_tts_port,
+            ctx_tokens,
+            kv_cache_type,
         }),
         RuntimeCommand::Mcp { drive, model } => mcp::run_mcp(drive, model),
     }
@@ -320,6 +346,8 @@ struct ServeOptions {
     idle_timeout_secs: u64,
     wyoming_stt_port: Option<u16>,
     wyoming_tts_port: Option<u16>,
+    ctx_tokens: Option<u32>,
+    kv_cache_type: Option<String>,
 }
 
 /// Auto-detects headless Linux servers (Raspberry Pi, SSH, containers) where
@@ -386,6 +414,8 @@ fn run_serve(opts: ServeOptions) -> anyhow::Result<()> {
     let voice_prefs = VoicePrefs::load(&state.layout);
     let effective_ha = opts.homeassistant || profile_cfg.enable_homeassistant;
     state.ha_override = effective_ha;
+    state.ctx_override = opts.ctx_tokens;
+    state.kv_override = parse_kv_cache_override(opts.kv_cache_type.as_deref());
     let state = Arc::new(state);
     let url = format!("http://{}:{}", opts.bind, opts.port);
     let headless = is_headless_environment(opts.headless || profile_cfg.headless_default);
@@ -723,6 +753,8 @@ fn load_state_with_llama_port(
         session_docs: Arc::new(Mutex::new(SessionDocStore::new())),
         verified_hashes: Arc::new(Mutex::new(HashMap::new())),
         ha_override: false,
+        ctx_override: None,
+        kv_override: None,
         wyoming_stt_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
         wyoming_tts_running: Arc::new(std::sync::atomic::AtomicBool::new(false)),
     })
@@ -764,8 +796,19 @@ fn present_catalog_models(state: &RuntimeState) -> Vec<ModelEntry> {
 }
 
 /// Loose `.gguf` files in `models/` that have no catalog entry. A downloaded
-/// catalog model is not listed twice.
+/// catalog model or multimodal projector (`mmproj-*.gguf`) is never listed as
+/// a standalone chat model.
 fn present_drop_in_models(state: &RuntimeState, catalog_models: &[ModelEntry]) -> Vec<DropInModel> {
+    let known_mmproj: std::collections::HashSet<&str> = state
+        .catalog
+        .as_ref()
+        .map(|c| {
+            c.models
+                .iter()
+                .filter_map(|m| m.mmproj.as_ref().map(|mm| mm.file_name.as_str()))
+                .collect()
+        })
+        .unwrap_or_default();
     state
         .layout
         .discover_drop_in_models()
@@ -775,7 +818,12 @@ fn present_drop_in_models(state: &RuntimeState, catalog_models: &[ModelEntry]) -
             d.path
                 .file_name()
                 .and_then(|n| n.to_str())
-                .map(|n| !catalog_models.iter().any(|m| m.file_name == n))
+                .map(|n| {
+                    let lower = n.to_ascii_lowercase();
+                    !lower.starts_with("mmproj")
+                        && !known_mmproj.contains(n)
+                        && !catalog_models.iter().any(|m| m.file_name == n)
+                })
                 .unwrap_or(true)
         })
         .collect()
@@ -865,7 +913,7 @@ fn status_payload(state: &RuntimeState, message: &str) -> RuntimeStatus {
                         model_bytes: total_bytes,
                         context_tokens: 4_096,
                         kv_bytes_per_token,
-                        runtime_overhead_bytes: RUNTIME_OVERHEAD_BYTES,
+                        runtime_overhead_bytes: runtime_overhead_for_host(memory),
                     },
                 )
             })
@@ -1167,16 +1215,18 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
     }
 
     // Price the KV cache from the model's own attention shape scaled by the
-    // selected KV-cache precision (`f16`, `q8_0`, `q4_0`).
+    // selected KV-cache precision (`f16`, `q8_0`, `q4_0`). Fall back to a
+    // size-proportional heuristic when a GGUF header cannot be parsed rather
+    // than assuming a 70B non-GQA KV footprint.
     let kv_f16 = usbuddy_core::gguf::read_arch_meta(&params.model_path)
         .map(|a| a.kv_bytes_per_token_f16())
-        .unwrap_or(FALLBACK_KV_BYTES_PER_TOKEN);
-    let kv_bytes_per_token = prefs.kv_cache_type.scaled_kv_bytes_per_token(kv_f16);
+        .unwrap_or_else(|| estimate_kv_bytes_per_token_from_size(params.model_bytes));
+    let kv_bytes_per_token = params.kv_cache_type.scaled_kv_bytes_per_token(kv_f16);
     let main_estimate = RamEstimateInput {
         model_bytes: params.model_bytes.saturating_add(mmproj_bytes),
         context_tokens: params.context_tokens,
         kv_bytes_per_token,
-        runtime_overhead_bytes: RUNTIME_OVERHEAD_BYTES,
+        runtime_overhead_bytes: runtime_overhead_for_host(memory),
     };
     let decision = assess_fit(memory, main_estimate);
     if decision.band == FitBand::Red {
@@ -1198,11 +1248,11 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
         let draft_bytes = std::fs::metadata(&candidate).map(|m| m.len()).unwrap_or(0);
         let draft_kv_f16 = usbuddy_core::gguf::read_arch_meta(&candidate)
             .map(|a| a.kv_bytes_per_token_f16())
-            .unwrap_or(FALLBACK_KV_BYTES_PER_TOKEN / 4);
+            .unwrap_or_else(|| estimate_kv_bytes_per_token_from_size(draft_bytes));
         let draft_estimate = RamEstimateInput {
             model_bytes: draft_bytes,
             context_tokens: params.context_tokens,
-            kv_bytes_per_token: prefs.kv_cache_type.scaled_kv_bytes_per_token(draft_kv_f16),
+            kv_bytes_per_token: params.kv_cache_type.scaled_kv_bytes_per_token(draft_kv_f16),
             runtime_overhead_bytes: 128 * 1024 * 1024,
         };
         let combined = assess_combined_fit(memory, &[main_estimate, draft_estimate]);
@@ -1251,7 +1301,7 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
         cmd.arg("-b").arg(&batch).arg("-ub").arg(&batch);
     }
 
-    for arg in prefs.kv_cache_type.llama_server_args() {
+    for arg in params.kv_cache_type.llama_server_args() {
         cmd.arg(arg);
     }
     if let Some(mm) = &mmproj_path {
@@ -2078,15 +2128,69 @@ fn resolve_bridge_model(state: &RuntimeState, name: &str, ctx_tokens: u32) -> Op
         (name.to_string(), drop_in.path, bytes)
     };
 
-    // Never ask llama-server for more context than the model was trained for.
-    let trained_cap = usbuddy_core::gguf::read_arch_meta(&model_path).map(|a| a.context_length);
+    // Never ask llama-server for more context than the model was trained for,
+    // and adapt context + KV cache cleanly on constrained (< 8 GiB) SBC hosts
+    // so Home Assistant appliances never hit Red band just because a desktop
+    // default requested 16,384 F16 context tokens.
+    let arch = usbuddy_core::gguf::read_arch_meta(&model_path);
+    let trained_cap = arch.as_ref().map(|a| a.context_length);
     let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
+    let memory = detect_memory();
+    let is_sbc = memory.total_bytes > 0 && memory.total_bytes < 8 * 1_073_741_824;
+
+    let kv_cache_type = state.kv_override.unwrap_or_else(|| {
+        if is_sbc && state.ha_override && prefs.kv_cache_type == KvCacheType::F16 {
+            KvCacheType::Q8_0
+        } else {
+            prefs.kv_cache_type
+        }
+    });
+
+    let default_ctx = if is_sbc && state.ha_override && ctx_tokens > 4_096 {
+        4_096
+    } else {
+        ctx_tokens
+    };
+    let requested_ctx = state.ctx_override.unwrap_or(default_ctx);
+    let mut chosen_ctx = bridge::clamp_ctx_tokens(requested_ctx, trained_cap);
+
+    let kv_f16 = arch
+        .as_ref()
+        .map(|a| a.kv_bytes_per_token_f16())
+        .unwrap_or_else(|| estimate_kv_bytes_per_token_from_size(model_bytes));
+    let kv_bytes_per_token = kv_cache_type.scaled_kv_bytes_per_token(kv_f16);
+    let overhead = runtime_overhead_for_host(memory);
+
+    // Step context down cleanly (e.g. 16384 -> 8192 -> 4096 -> 2048 -> 1024)
+    // if the initial context would spill into Red band on this host.
+    let mut candidates = vec![chosen_ctx];
+    for step in [8_192u32, 4_096, 2_048, 1_024] {
+        if step < chosen_ctx {
+            candidates.push(step);
+        }
+    }
+    for cand in candidates {
+        let fit = assess_fit(
+            memory,
+            RamEstimateInput {
+                model_bytes,
+                context_tokens: cand,
+                kv_bytes_per_token,
+                runtime_overhead_bytes: overhead,
+            },
+        );
+        if fit.band != FitBand::Red {
+            chosen_ctx = cand;
+            break;
+        }
+    }
+
     Some(LaunchParams {
         model_id,
         model_path,
         model_bytes,
-        context_tokens: bridge::clamp_ctx_tokens(ctx_tokens, trained_cap),
-        kv_cache_type: prefs.kv_cache_type,
+        context_tokens: chosen_ctx,
+        kv_cache_type,
         speculative_decoding: prefs.speculative_decoding,
     })
 }

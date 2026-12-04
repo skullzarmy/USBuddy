@@ -1,0 +1,50 @@
+configuration:
+  drive_path:
+    name: USBuddy Drive Path
+    description: >-
+      Optional explicit mount path (for example /media/AIstick). Leave blank to
+      auto-detect any USBuddy stick mounted under /media, /share, or /mnt.
+  preload_model:
+    name: Preload Model on Startup
+    description: >-
+      Model to load into RAM on boot so the first voice command is instant. Use
+      "auto" for the first model on the stick, a specific model ID, or "none" to
+      load lazily on first request.
+  context_length:
+    name: Context Window (Tokens)
+    description: >-
+      Maximum LLM context window in tokens (1024 to 65536). Use 4096 on 4 GB
+      Raspberry Pi 4 / HA Green/Yellow, 8192 on 8 GB Pi 5, or 16384+ on 16 GB+
+      Mini PCs. USBuddy automatically steps this down if RAM is tight.
+  kv_cache_type:
+    name: KV-Cache Quantization
+    description: >-
+      Controls context memory footprint. "q8_0" (recommended) cuts context RAM
+      nearly in half with negligible quality loss; "q4_0" saves more on 4 GB
+      boards; "f16" uses full precision; "auto" picks q8_0 on < 8 GB hosts.
+  idle_timeout_secs:
+    name: Idle Unload Timeout (Seconds)
+    description: >-
+      Unload the LLM from RAM after this many seconds of inactivity. Keep 0 to
+      pin the model in RAM for instant Assist responses, or set 300 to 900 on
+      tight 4 GB machines.
+  wyoming_stt_port:
+    name: Wyoming Speech-to-Text Port
+    description: >-
+      TCP port for local Wyoming STT (Whistle / whisper.cpp / Moonshine). Set to
+      0 to disable STT.
+  wyoming_tts_port:
+    name: Wyoming Text-to-Speech Port
+    description: >-
+      TCP port for local Wyoming TTS (Piper / Kokoro). Set to 0 to disable TTS.
+  auto_install_integration:
+    name: Auto-Install Companion HA Integration
+    description: >-
+      Automatically install/update custom_components/usbuddy in your Home
+      Assistant config directory so usbuddy.decide (System-1) and
+      usbuddy.sync_keywords (Whistle entity biasing) work without manual copying
+      or HACS. Restart Home Assistant once after initial install.
+network:
+  8765/tcp: Ollama + OpenAI LLM API
+  10300/tcp: Wyoming Speech-to-Text (STT)
+  10200/tcp: Wyoming Text-to-Speech (TTS)
