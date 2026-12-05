@@ -818,6 +818,25 @@ pub async fn spawn_wyoming_stt(
 ) -> std::io::Result<SocketAddr> {
     let listener = TcpListener::bind(SocketAddr::new(bind, port)).await?;
     let local_addr = listener.local_addr()?;
+    if let Some(listener6) = crate::bind_ipv6_companion(bind, local_addr.port()) {
+        let l6 = layout.clone();
+        let s6 = shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = s6.notified() => break,
+                    accepted = listener6.accept() => {
+                        if let Ok((stream, _)) = accepted {
+                            let l = l6.clone();
+                            tokio::spawn(async move {
+                                let _ = handle_wyoming_stt_conn(l, stream).await;
+                            });
+                        }
+                    }
+                }
+            }
+        });
+    }
     tokio::spawn(async move {
         loop {
             tokio::select! {
@@ -845,6 +864,25 @@ pub async fn spawn_wyoming_tts(
 ) -> std::io::Result<SocketAddr> {
     let listener = TcpListener::bind(SocketAddr::new(bind, port)).await?;
     let local_addr = listener.local_addr()?;
+    if let Some(listener6) = crate::bind_ipv6_companion(bind, local_addr.port()) {
+        let l6 = layout.clone();
+        let s6 = shutdown.clone();
+        tokio::spawn(async move {
+            loop {
+                tokio::select! {
+                    _ = s6.notified() => break,
+                    accepted = listener6.accept() => {
+                        if let Ok((stream, _)) = accepted {
+                            let l = l6.clone();
+                            tokio::spawn(async move {
+                                let _ = handle_wyoming_tts_conn(l, stream).await;
+                            });
+                        }
+                    }
+                }
+            }
+        });
+    }
     tokio::spawn(async move {
         loop {
             tokio::select! {

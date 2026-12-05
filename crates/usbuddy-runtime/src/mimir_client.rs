@@ -25,7 +25,7 @@ use serde_json::{Value, json};
 
 const DEFAULT_MIMIR_HTTP_BASE: &str = "http://127.0.0.1:7331";
 const MCP_TIMEOUT: Duration = Duration::from_secs(12);
-const HEALTH_TIMEOUT: Duration = Duration::from_millis(600);
+const HEALTH_TIMEOUT: Duration = Duration::from_millis(1500);
 
 pub fn shared_http_client() -> &'static reqwest::Client {
     static CLIENT: OnceLock<reqwest::Client> = OnceLock::new();
@@ -538,7 +538,7 @@ mod tests {
         assert!(!is_loopback_url("http://evil.example.com:7331"));
     }
 
-    #[tokio::test]
+    #[tokio::test(flavor = "multi_thread", worker_threads = 2)]
     async fn http_mcp_client_roundtrips_sessions_transcript_and_save_summary() {
         let app = Router::new()
             .route("/health", get(|| async { Json(json!({ "ok": true })) }))

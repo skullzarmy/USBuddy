@@ -554,6 +554,25 @@ fn workspace_version() -> anyhow::Result<Version> {
     Version::parse(text).with_context(|| format!("workspace version {text:?} is not valid semver"))
 }
 
+/// Reads `version: "..."` from `usbuddy-addon/config.yaml` when present so the
+/// Home Assistant add-on version can never drift from `[workspace.package]`.
+fn addon_version() -> anyhow::Result<Option<Version>> {
+    let path = Path::new("usbuddy-addon/config.yaml");
+    if !path.exists() {
+        return Ok(None);
+    }
+    let raw = std::fs::read_to_string(path).context("reading usbuddy-addon/config.yaml")?;
+    let line = raw
+        .lines()
+        .find_map(|l| l.trim().strip_prefix("version:"))
+        .context("usbuddy-addon/config.yaml has no `version:` field")?;
+    let trimmed = line.trim().trim_matches('"').trim_matches('\'');
+    let parsed = Version::parse(trimmed).with_context(|| {
+        format!("usbuddy-addon/config.yaml version {trimmed:?} is not valid semver")
+    })?;
+    Ok(Some(parsed))
+}
+
 /// Highest `v*` tag reachable in this clone, or `None` on a repo with no
 /// releases yet. Tags absent (a shallow CI checkout) is reported, not guessed.
 fn latest_release_tag() -> anyhow::Result<Option<Version>> {
@@ -579,6 +598,16 @@ fn latest_release_tag() -> anyhow::Result<Option<Version>> {
 
 fn run_version_check(expect: Option<&str>) -> anyhow::Result<()> {
     let workspace = workspace_version()?;
+
+    if let Some(addon) = addon_version()?
+        && addon != workspace
+    {
+        anyhow::bail!(
+            "usbuddy-addon/config.yaml version ({addon}) does not match [workspace.package] \
+             version ({workspace}). Keep the Home Assistant add-on and runtime versions in \
+             lockstep so users never see an add-on version drift ahead of the stick runtime."
+        );
+    }
 
     // Release path: the dispatched version must already be committed. Without
     // this, USBUDDY_VERSION makes the built binaries report the input while

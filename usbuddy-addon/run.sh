@@ -12,6 +12,11 @@ WYOMING_TTS_PORT="10200"
 AUTO_INSTALL_INTEGRATION="true"
 AUTO_UPDATE_STICK="false"
 RELEASE_REPO="${USBUDDY_RELEASE_REPO:-skullzarmy/USBuddy}"
+UPDATE_POLL_SECS="${USBUDDY_UPDATE_POLL_SECS:-900}"
+ADDON_VERSION=""
+if [ -f "/opt/usbuddy-addon-config.yaml" ]; then
+  ADDON_VERSION="$(awk -F: '/^[[:space:]]*version:/ { gsub(/["'\''[:space:]]/, "", $2); print $2; exit }' /opt/usbuddy-addon-config.yaml || true)"
+fi
 
 if [ -f "$OPTIONS_FILE" ]; then
   DRIVE_PATH="$(jq -r '.drive_path // empty' "$OPTIONS_FILE")"
@@ -213,39 +218,110 @@ maybe_update_stick() {
 
 if [ "$AUTO_UPDATE_STICK" = "true" ]; then
   maybe_update_stick || echo "USBuddy Add-on: in-place stick update failed; continuing with v${ACTIVE}." >&2
+elif [ -n "$ADDON_VERSION" ] && [ "$ACTIVE" != "$ADDON_VERSION" ]; then
+  echo "USBuddy Add-on: WARNING — add-on is v${ADDON_VERSION} but stick is still running v${ACTIVE}." >&2
+  echo "  Enable 'auto_update_stick: true' in Configuration (and restart) to keep the stick runtime in sync." >&2
 fi
 
-BIN="$DRIVE_PATH/versions/$ACTIVE/bin/linux-${ARCHDIR}/usbuddy-runtime"
-if [ ! -x "$BIN" ]; then
-  echo "USBuddy Add-on: linux-${ARCHDIR} runtime not installed on the stick." >&2
-  echo "  Expected: $BIN" >&2
-  echo "  Fix: enable 'auto_update_stick: true' in the add-on Configuration tab and restart," >&2
-  echo "  or run on your computer:" >&2
-  echo "    usbuddy-installer-cli engine install <drive> --target linux-${ARCHDIR}" >&2
-  echo "    usbuddy-installer-cli install-runtime <drive> --from-release --target linux-${ARCHDIR}" >&2
-  exit 1
-fi
+build_runtime_args() {
+  local bin="$1"
+  RUNTIME_ARGS=(
+    serve
+    --drive "$DRIVE_PATH"
+    --bind 0.0.0.0
+    --port 8765
+    --headless
+    --homeassistant
+    --idle-timeout-secs "$IDLE_TIMEOUT"
+    --wyoming-stt-port "$WYOMING_STT_PORT"
+    --wyoming-tts-port "$WYOMING_TTS_PORT"
+  )
+  # Pass --ctx-tokens / --kv-cache-type when supported by the runtime binary (v0.1.7+).
+  if "$bin" serve --help 2>&1 | grep -q -- "--ctx-tokens"; then
+    RUNTIME_ARGS+=(--ctx-tokens "$CONTEXT_LENGTH" --kv-cache-type "$KV_CACHE_TYPE")
+  fi
+  if [ -n "$PRELOAD_MODEL" ] && [ "$PRELOAD_MODEL" != "none" ]; then
+    RUNTIME_ARGS+=(--preload "$PRELOAD_MODEL")
+  fi
+}
 
-echo "USBuddy Add-on: starting runtime $ACTIVE from $DRIVE_PATH (linux-${ARCHDIR}, ctx=${CONTEXT_LENGTH}, kv=${KV_CACHE_TYPE})"
-ARGS=(
-  serve
-  --drive "$DRIVE_PATH"
-  --bind 0.0.0.0
-  --port 8765
-  --headless
-  --homeassistant
-  --idle-timeout-secs "$IDLE_TIMEOUT"
-  --wyoming-stt-port "$WYOMING_STT_PORT"
-  --wyoming-tts-port "$WYOMING_TTS_PORT"
-)
+verify_local_api() {
+  local i ver
+  for i in 1 2 3 4 5 6 7 8 9 10; do
+    if ver="$(curl -fsS --max-time 2 http://127.0.0.1:8765/api/version 2>/dev/null)"; then
+      echo "USBuddy Add-on: Ollama API live on http://localhost:8765 and http://127.0.0.1:8765 (${ver})"
+      return 0
+    fi
+    sleep 1
+  done
+  echo "USBuddy Add-on: WARNING — local health check on http://127.0.0.1:8765/api/version did not reply within 10s." >&2
+}
 
-# Pass --ctx-tokens / --kv-cache-type when supported by the runtime binary (v0.1.7+).
-if "$BIN" serve --help 2>&1 | grep -q -- "--ctx-tokens"; then
-  ARGS+=(--ctx-tokens "$CONTEXT_LENGTH" --kv-cache-type "$KV_CACHE_TYPE")
-fi
+CHILD_PID=""
+STOPPING="false"
 
-if [ -n "$PRELOAD_MODEL" ] && [ "$PRELOAD_MODEL" != "none" ]; then
-  ARGS+=(--preload "$PRELOAD_MODEL")
-fi
+handle_stop() {
+  STOPPING="true"
+  if [ -n "$CHILD_PID" ] && kill -0 "$CHILD_PID" 2>/dev/null; then
+    kill -TERM "$CHILD_PID" 2>/dev/null || true
+    wait "$CHILD_PID" 2>/dev/null || true
+  fi
+  exit 0
+}
 
-exec "$BIN" "${ARGS[@]}"
+trap handle_stop TERM INT
+
+while true; do
+  BIN="$DRIVE_PATH/versions/$ACTIVE/bin/linux-${ARCHDIR}/usbuddy-runtime"
+  if [ ! -x "$BIN" ]; then
+    echo "USBuddy Add-on: linux-${ARCHDIR} runtime not installed on the stick." >&2
+    echo "  Expected: $BIN" >&2
+    echo "  Fix: enable 'auto_update_stick: true' in the add-on Configuration tab and restart," >&2
+    echo "  or run on your computer:" >&2
+    echo "    usbuddy-installer-cli engine install <drive> --target linux-${ARCHDIR}" >&2
+    echo "    usbuddy-installer-cli install-runtime <drive> --from-release --target linux-${ARCHDIR}" >&2
+    exit 1
+  fi
+
+  build_runtime_args "$BIN"
+  echo "USBuddy Add-on: starting runtime $ACTIVE from $DRIVE_PATH (linux-${ARCHDIR}, ctx=${CONTEXT_LENGTH}, kv=${KV_CACHE_TYPE}, host_network=true)"
+
+  if [ "$AUTO_UPDATE_STICK" != "true" ]; then
+    ( verify_local_api ) &
+    exec "$BIN" "${RUNTIME_ARGS[@]}"
+  fi
+
+  # Supervised loop when auto_update_stick is enabled: periodically check
+  # GitHub Releases and hot-restart into the newly staged version so the
+  # running stick runtime never drifts behind a published release.
+  "$BIN" "${RUNTIME_ARGS[@]}" &
+  CHILD_PID=$!
+  ( verify_local_api ) &
+
+  LAST_CHECK="$(date +%s)"
+  RESTART_FOR_UPDATE="false"
+  while kill -0 "$CHILD_PID" 2>/dev/null; do
+    sleep 5
+    [ "$STOPPING" = "true" ] && break
+    NOW="$(date +%s)"
+    if [ $((NOW - LAST_CHECK)) -ge "$UPDATE_POLL_SECS" ]; then
+      LAST_CHECK="$NOW"
+      PREV_ACTIVE="$ACTIVE"
+      maybe_update_stick || true
+      if [ "$ACTIVE" != "$PREV_ACTIVE" ]; then
+        echo "USBuddy Add-on: restarting runtime in place (${PREV_ACTIVE} -> ${ACTIVE})..."
+        RESTART_FOR_UPDATE="true"
+        kill -TERM "$CHILD_PID" 2>/dev/null || true
+        wait "$CHILD_PID" 2>/dev/null || true
+        break
+      fi
+    fi
+  done
+
+  [ "$STOPPING" = "true" ] && exit 0
+  if [ "$RESTART_FOR_UPDATE" = "true" ]; then
+    continue
+  fi
+  wait "$CHILD_PID"
+  exit $?
+done
