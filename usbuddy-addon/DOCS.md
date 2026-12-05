@@ -1,11 +1,13 @@
 # USBuddy Local AI
 
-Run local LLMs, fast smart-home tool routing, and pure-Rust Wyoming speech-to-text / text-to-speech directly off a mounted USBuddy USB stick inside Home Assistant OS. No cloud accounts, no Python voice containers, and no HACS custom components are required for core Assist.
+Run local LLMs, fast smart-home tool routing, and pure-Rust Wyoming speech-to-text / text-to-speech directly off a mounted USBuddy drive inside Home Assistant OS. No cloud accounts, no Python voice containers, and no HACS custom components are required for core Assist.
+
+> **Hardware recommendation:** Home Assistant's **Control Home Assistant** Assist API sends ~12,000 to 15,000 tokens of tool schemas and exposed entities per prompt. For responsive voice/chat latency, we strongly recommend running USBuddy as a **Linux LAN service on a GPU-equipped Ubuntu/Linux host** (installed in a local folder like `/opt/usbuddy`, no USB stick required) instead of on an underpowered SBC CPU. This HAOS add-on is best suited for **x86-64 HAOS Mini PCs (16 GB+)** or lightweight **8 GB Raspberry Pi 5** setups. **Raspberry Pi 4 is not supported** for Assist LLM inference.
 
 - **Documentation site:** https://skullzarmy.github.io/USBuddy/
-- **Full Home Assistant guide:** https://skullzarmy.github.io/USBuddy/docs/home-assistant
+- **Full Home Assistant guide (including Ubuntu/Linux LAN GPU installer):** https://skullzarmy.github.io/USBuddy/docs/home-assistant
 - **Model & Voice catalog:** https://skullzarmy.github.io/USBuddy/catalog
-- **Getting Started (preparing the stick):** https://skullzarmy.github.io/USBuddy/docs/getting-started
+- **Getting Started:** https://skullzarmy.github.io/USBuddy/docs/getting-started
 
 ---
 
@@ -13,35 +15,33 @@ Run local LLMs, fast smart-home tool routing, and pure-Rust Wyoming speech-to-te
 
 | Port | Protocol | What it serves |
 | --- | --- | --- |
-| `8765` | HTTP (Ollama + OpenAI + System-1) | Home Assistant native Ollama API (`/api/tags`, `/api/show`, `/api/chat`, `/api/generate`, `/api/version`), OpenAI `/v1/*`, Needle 3 fast-path tool router, and System-1 decision API (`/api/systemone`, `/v1/systemone`). |
-| `10300` | Wyoming TCP (STT) | Speech-to-text using Whistle (16.9 MB via `libcactus`, supports room/device keyword biasing), `whisper.cpp`, or `sherpa-onnx` (Moonshine / SenseVoice), depending on what is installed on your stick. |
-| `10200` | Wyoming TCP (TTS) | Text-to-speech using Piper neural ONNX voices or Kokoro (via `sherpa-onnx`), depending on what is installed on your stick. |
+| `8765` | HTTP (Ollama + OpenAI + System-1) | Home Assistant native Ollama API (`/api/tags`, `/api/ps`, `/api/show`, `/api/chat`, `/api/generate`, `/api/version`), OpenAI `/v1/*`, Needle 3 fast-path tool router, and System-1 decision API (`/api/systemone`, `/v1/systemone`). |
+| `10300` | Wyoming TCP (STT) | Speech-to-text using Whistle (16.9 MB via `libcactus`, supports room/device keyword biasing), `whisper.cpp`, or `sherpa-onnx` (Moonshine / SenseVoice), depending on what is installed on your drive. |
+| `10200` | Wyoming TCP (TTS) | Text-to-speech using Piper neural ONNX voices or Kokoro (via `sherpa-onnx`), depending on what is installed on your drive. |
 
 ---
 
-## Step 1: Prepare the USBuddy stick on your computer
+## Step 1: Prepare the USBuddy drive on your computer
 
-Before plugging the drive into Home Assistant, make sure the stick contains the Linux binary matching your Home Assistant host architecture:
+Before plugging the drive into Home Assistant, make sure it contains the Linux binary matching your Home Assistant host architecture:
 
-- **Raspberry Pi 4 / 5, Home Assistant Green, Home Assistant Yellow:** `linux-arm64`
-- **Mini PC, Intel NUC, x86_64 VM / server:** `linux-x64`
+- **x86-64 Mini PC / Intel NUC / VM (Recommended for HAOS add-on):** `linux-x64`
+- **Raspberry Pi 5 (8 GB, lightweight / experimental):** `linux-arm64`
 
-In the **USBuddy Installer GUI**, choose **Home Assistant Appliance** in **Guided Mode** (it selects the right Linux target, a RAM-appropriate LLM, and optional Whistle STT + Needle 3 + Piper TTS automatically).
-
-Or prepare the stick from the CLI:
+In the **USBuddy Installer GUI**, choose **Home Assistant** in **Guided Mode**, or prepare the drive from the CLI:
 
 ```sh
-# Replace /Volumes/USBUDDY with your drive path and linux-arm64 with linux-x64 on x86_64 hosts
+# Replace /Volumes/USBUDDY with your drive path and linux-x64 with linux-arm64 on Pi 5
 usbuddy-installer-cli profile set /Volumes/USBUDDY home-assistant
-usbuddy-installer-cli engine install /Volumes/USBUDDY --target linux-arm64
-usbuddy-installer-cli install-runtime /Volumes/USBUDDY --from-release --target linux-arm64
+usbuddy-installer-cli engine install /Volumes/USBUDDY linux-x64
+usbuddy-installer-cli install-runtime /Volumes/USBUDDY --from-release --target linux-x64
 
 # Pick a model sized for your HA host's RAM (see sizing table below)
-usbuddy-installer-cli model download /Volumes/USBUDDY qwen3.5-2b-instruct-q4_k_m
+usbuddy-installer-cli model download /Volumes/USBUDDY qwen2.5-7b-instruct-q4_k_m
 
 # Optional: local voice + fast smart-home tool router
-usbuddy-installer-cli voice install-engine /Volumes/USBUDDY whistle --target linux-arm64
-usbuddy-installer-cli voice install-engine /Volumes/USBUDDY piper --target linux-arm64
+usbuddy-installer-cli voice install-engine /Volumes/USBUDDY whistle --target linux-x64
+usbuddy-installer-cli voice install-engine /Volumes/USBUDDY piper --target linux-x64
 usbuddy-installer-cli voice download /Volumes/USBUDDY whistle-multilingual
 usbuddy-installer-cli voice download /Volumes/USBUDDY needle3
 usbuddy-installer-cli voice download /Volumes/USBUDDY piper-en-us-lessac-medium
@@ -51,34 +51,41 @@ usbuddy-installer-cli voice download /Volumes/USBUDDY piper-en-us-lessac-medium
 
 | Host hardware | RAM | Recommended LLM | Notes |
 | --- | --- | --- | --- |
-| Raspberry Pi 4 / 5 (4 GB) | 4 GB | `qwen3.5-0.8b`, `lfm-2.5-1.2b`, `qwen3-1.7b`, or `qwen3.5-2b` (or Needle 3 alone with `fast-confirm`) | Set `kv_cache_type = "q8_0"` in `.usbuddy/runtime-prefs.toml` so HAOS + STT + TTS + LLM stay out of swap. |
-| Raspberry Pi 5 (8 GB) | 8 GB | `qwen3.5-4b` (2.74 GB), `phi-4-mini-3.8b` (2.49 GB), or `qwen3.5-9b` with `q8_0` KV | Plug a USB 3.0+ stick into a blue USB 3.0 port. |
-| Mini PC / x86_64 server | 16–32 GB | `qwen2.5-7b-instruct-q4_k_m` or `qwen3.5-9b` | Strong tool-calling reliability and fast prompt evaluation. |
+| **Linux / GPU LAN box (Recommended)** | 16–32+ GB + GPU | `qwen2.5-7b-instruct-q4_k_m` or `qwen3.5-9b-q4_k_m` | Best experience: install into `/opt/usbuddy` with `install-ha-service.sh` (CUDA / Vulkan / ROCm) and point HA at `http://<lan-ip>:8765`. |
+| **x86-64 Mini PC / HAOS VM** | 16–32 GB | `qwen2.5-7b-instruct-q4_k_m` or `qwen3.5-4b-q4_k_m` | Use `context_length: 24576` and `kv_cache_type: "q8_0"`. |
+| **Raspberry Pi 5 (8 GB)** | 8 GB | `qwen3.5-4b-q4_k_m` or `qwen3.5-2b-q4_k_m` | Lightweight/experimental on CPU; keep **Prefer handling commands locally** ON in Assist. |
 
-USBuddy enforces an anti-swap RAM gate read from each model's GGUF header and refuses Red-band loads rather than swapping to your SD card or eMMC.
+> **Not supported:** Raspberry Pi 4 (4 GB / ARM Cortex-A72 CPU) is too slow to evaluate Home Assistant's ~15k-token Assist tool prompts in real time. Run USBuddy on a GPU-equipped LAN box instead and keep Home Assistant on your Pi.
 
 ---
 
-## Step 2: Mount the stick in Home Assistant OS
+## Step 2: Mount the drive in Home Assistant OS
 
-1. Plug the prepared exFAT USBuddy stick into a **USB 3.0** port on your Home Assistant host.
+1. Plug the prepared exFAT USBuddy drive into a **USB 3.0** port on your Home Assistant host.
 2. Open **Settings -> System -> Storage**.
 3. Under **Local Disk Storage**, select your USBuddy partition and mount it as **Media** (HAOS mounts it under `/media/<drive-label>`).
 4. Start the **USBuddy Local AI** add-on and open the **Log** tab. You should see:
-   - `USBuddy Add-on: starting runtime <version> from /media/<label> (linux-arm64)`
-   - `USBuddy Home Assistant mode active (Ollama + OpenAI compatible)`
+   - `USBuddy Add-on: starting runtime <version> from /media/<label> (..., host_network=true)`
+   - `USBuddy Add-on: Ollama API live on http://localhost:8765 and http://127.0.0.1:8765`
 
 ---
 
 ## Step 3: Connect Home Assistant integrations
 
-The add-on uses `host_network: true` and binds both IPv4 and IPv6 directly on your Home Assistant host — no container hostname lookup or Docker port proxy is needed.
+The add-on uses `host_network: true` and binds both IPv4 and IPv6 directly on your Home Assistant host with no Docker port proxy or container hostname lookup needed.
 
 ### Connect the LLM (built-in Ollama integration)
 1. Go to **Settings -> Devices & Services -> Add Integration -> Ollama**.
 2. Enter **`http://localhost:8765`** (or `http://127.0.0.1:8765`) and submit. This creates the Ollama server entry.
 3. Open that **Ollama** entry under **Settings -> Devices & Services -> Ollama** and click **Add Conversation agent**.
-4. Pick one of your downloaded models from the dropdown (for example `qwen3.5-0.8b-q4_k_m (downloaded)`), enable **Control Home Assistant** (Assist) if you want device control, and submit.
+4. Pick one of your downloaded models (for example `qwen2.5-7b-instruct-q4_k_m (downloaded)`), enable **Control Home Assistant** (Assist) for device control, and replace the default prompt with this tool-calling prompt:
+
+```text
+You are a fast, local Home Assistant voice assistant.
+When asked to control a device, scene, timer, or check home state, call the provided Home Assistant tools immediately instead of saying you did it.
+Only reference devices, areas, and states listed in the context. Never invent entities or guess results.
+Reply in 1-2 short plain-text sentences meant to be spoken aloud. No markdown, asterisks, bullet lists, or emojis, and never narrate tool calls.
+```
 
 ### Connect local Voice (built-in Wyoming Protocol integration)
 1. Go to **Settings -> Devices & Services -> Add Integration -> Wyoming Protocol**.
@@ -87,7 +94,7 @@ The add-on uses `host_network: true` and binds both IPv4 and IPv6 directly on yo
 
 ### Wire up your Assist pipeline
 1. Go to **Settings -> Voice Assistants** and open **Home Assistant** (or click **+ Add assistant**).
-2. Set **Conversation agent** to the Ollama conversation agent you just created in step 3 above.
+2. Set **Conversation agent** to the Ollama conversation agent you just created, and keep **Prefer handling commands locally** enabled so standard device commands execute in ~10 ms via HA's built-in matcher while natural/multi-step requests go to USBuddy.
 3. Set **Speech-to-text** to your Wyoming STT server (`:10300`) and **Text-to-speech** to your Wyoming TTS server (`:10200`).
 
 ---
@@ -99,7 +106,7 @@ Configure these on the add-on's **Configuration** tab:
 ```yaml
 drive_path: ""
 preload_model: "auto"
-context_length: 4096
+context_length: 24576
 kv_cache_type: "q8_0"
 idle_timeout_secs: 0
 wyoming_stt_port: 10300
@@ -111,46 +118,11 @@ auto_update_stick: false
 | Option | Type | Default | Description |
 | --- | --- | --- | --- |
 | `drive_path` | string (optional) | `""` | Explicit mount path to the USBuddy drive (for example `/media/AIstick`). Leave blank to auto-detect any mounted drive containing `current.json` under `/media`, `/share`, or `/mnt`. |
-| `preload_model` | string (optional) | `"auto"` | Model to warm up at startup so the first voice command has no cold-load delay. Use `"auto"` to preload the active/default model, a specific catalog model ID (for example `"qwen3.5-0.8b-q4_k_m"`), or `"none"` to load lazily on the first request. |
-| `context_length` | integer (`1024`–`65536`) | `4096` | Maximum context window in tokens. `4096` is ideal on 4 GB Raspberry Pis / HA Green; raise to `8192`–`16384` on 8 GB+ hosts. USBuddy automatically steps this down if RAM is tight. |
-| `kv_cache_type` | `auto` / `q8_0` / `q4_0` / `f16` | `"q8_0"` | KV-cache quantization. `q8_0` cuts context memory nearly in half with negligible quality loss; `q4_0` saves even more on 4 GB boards; `f16` uses full precision. |
-| `idle_timeout_secs` | integer (`0`–`86400`) | `0` | Seconds of inactivity before unloading the LLM from RAM. `0` keeps the model pinned in memory for instant Assist responses. Set to `300`–`900` on tight 4 GB machines if you want RAM freed between bursts. |
-| `wyoming_stt_port` | integer (`0`–`65535`) | `10300` | TCP port for the Wyoming speech-to-text server. Set to `0` to disable Wyoming STT. If you change this value, update the matching host port mapping in the **Network** section of the Configuration tab. |
-| `wyoming_tts_port` | integer (`0`–`65535`) | `10200` | TCP port for the Wyoming text-to-speech server. Set to `0` to disable Wyoming TTS. If you change this value, update the matching host port mapping in the **Network** section of the Configuration tab. |
-| `auto_install_integration` | boolean | `true` | Automatically installs and updates `custom_components/usbuddy` inside your Home Assistant config directory so `usbuddy.decide` (System-1) and `usbuddy.sync_keywords` (Whistle entity biasing) work with zero manual file copying or HACS. Restart Home Assistant once after the first install, then add **USBuddy Local AI** under **Settings -> Devices & Services**. |
-| `auto_update_stick` | boolean | `false` | Opt-in in-place stick updater (off by default to keep zero outbound traffic). When enabled, checks GitHub Releases on add-on startup, verifies `SHA256SUMS.txt` + runs `--version`, atomically stages `versions/<new>/` while preserving `previous` in `current.json` for rollback, and boots the new runtime without unplugging the stick. Falls back cleanly when offline. |
-
----
-
-## Advanced on-drive tuning (`.usbuddy/runtime-prefs.toml` & `voice.toml`)
-
-Power-user settings live on the USB stick itself so they follow the drive across machines:
-
-- **Context memory / KV cache quantization** (`.usbuddy/runtime-prefs.toml`):
-  - `kv_cache_type = "q8_0"` cuts KV cache RAM nearly in half with negligible quality loss (strongly recommended on 4 GB and 8 GB Pis).
-  - `kv_cache_type = "q4_0"` saves further memory at longer contexts.
-- **Needle 3 fast-path tool router** (`.usbuddy/voice.toml`):
-  - `needle_reply_mode = "chat-llm"` (default): Needle 3 (~30 ms on CPU) emits the Home Assistant tool call, then passes the result to your chat LLM for a natural spoken reply.
-  - `needle_reply_mode = "fast-confirm"`: skips waking a gigabyte LLM for simple device commands and speaks an instant deterministic confirmation. Ideal on 2–4 GB Pis.
-- **Whistle keyword biasing** (`.usbuddy/voice.toml`):
-  - `whistle_keywords = ["kitchen", "thermostat", "living room", ...]` improves accuracy for unusual room and entity names.
-  - With `auto_install_integration: true` (on by default), restart Home Assistant once and add **USBuddy Local AI** under **Settings -> Devices & Services** to call `usbuddy.sync_keywords` automatically from an automation and unlock `usbuddy.decide` for System-1 decision models (`laya-q8_0` and `liquid-d1-omni-600m-q8_0` with live `camera_entity` snapshots).
-
-Full details and YAML automation examples: https://skullzarmy.github.io/USBuddy/docs/home-assistant
-
----
-
-## Troubleshooting
-
-- **`could not find a mounted USBuddy drive (missing current.json)`**
-  - Verify the drive is mounted as **Media** under **Settings -> System -> Storage -> Local Disk Storage**, and verify `current.json` exists at the root of the stick. If mounted in a custom subfolder, set `drive_path` explicitly (for example `/media/USBuddy`).
-- **`linux-arm64 runtime not installed on the stick` (or `linux-x64`)**
-  - Your stick only has binaries for another OS/arch (such as macOS). Re-run `engine install` and `install-runtime --from-release --target linux-arm64` (or check "Include Raspberry Pi / Linux ARM64" in the installer GUI).
-- **Model refused to load (Red-band RAM gate)**
-  - The chosen model + KV cache exceeds available free RAM on the HA host. Pick a smaller model from https://skullzarmy.github.io/USBuddy/catalog or set `kv_cache_type = "q8_0"` in `.usbuddy/runtime-prefs.toml`.
-- **Ollama or Wyoming integration cannot connect**
-  - Confirm the add-on **Log** shows the ports listening and check the exact **Hostname** on the add-on **Info** tab (`<hash>-usbuddy` vs `localhost`). Do not use `local-usbuddy` unless you installed the add-on manually under `/addons/local/`.
-- **Voice works but device commands fail or hallucinate**
-  - Ensure **Control Home Assistant** is enabled on the Assist pipeline's conversation agent, expose the target entities under **Settings -> Voice Assistants -> Expose**, and consider installing `needle3` for deterministic grammar-constrained tool routing.
-- **First response takes 20+ seconds**
-  - Confirm `preload_model: "auto"` and `idle_timeout_secs: 0` are set, and make sure the stick is plugged into a blue USB 3.0 port rather than USB 2.0.
+| `preload_model` | string (optional) | `"auto"` | Model to warm up at startup so the first voice command has no cold-load delay. Use `"auto"` to preload the active/default model, a specific catalog model ID, or `"none"` to load lazily on the first request. |
+| `context_length` | integer (`1024`–`65536`) | `24576` | Maximum context window in tokens. Home Assistant's Assist tool schemas consume ~12k-15k tokens on their own, so `24576` leaves comfortable headroom. USBuddy automatically steps this down if RAM is tight. |
+| `kv_cache_type` | `auto` / `q8_0` / `q4_0` / `f16` | `"q8_0"` | KV-cache quantization. `q8_0` cuts context memory nearly in half with negligible quality loss; `q4_0` saves even more on 8 GB hosts; `f16` uses full precision. |
+| `idle_timeout_secs` | integer (`0`–`86400`) | `0` | Seconds of inactivity before unloading the LLM from RAM. `0` keeps the model pinned in memory (with the Assist tool prefix cached in slot 0) for instant follow-up turns. |
+| `wyoming_stt_port` | integer (`0`–`65535`) | `10300` | TCP port for the Wyoming speech-to-text server. Set to `0` to disable Wyoming STT. |
+| `wyoming_tts_port` | integer (`0`–`65535`) | `10200` | TCP port for the Wyoming text-to-speech server. Set to `0` to disable Wyoming TTS. |
+| `auto_install_integration` | boolean | `true` | Automatically installs/updates `custom_components/usbuddy` into your Home Assistant config directory so `usbuddy.decide` and `usbuddy.sync_keywords` work with zero manual copying. Restart Home Assistant once after the initial install. |
+| `auto_update_stick` | boolean | `false` | Opt-in in-place updater (off by default to stay strictly offline). When enabled, checks GitHub Releases on startup and periodically while running, verifies `SHA256SUMS.txt`, atomically updates `versions/<new>/` with rollback preserved in `current.json`, and hot-restarts into the new runtime automatically. |

@@ -559,17 +559,17 @@ impl ModelCategoryFilter {
 #[derive(Clone, Copy, PartialEq, Eq)]
 enum RamPreviewTarget {
     ThisHost,
-    Pi4_4Gb,
+    LinuxGpu16Gb,
     Pi5_8Gb,
 }
 
 impl RamPreviewTarget {
-    const ALL: [Self; 3] = [Self::ThisHost, Self::Pi4_4Gb, Self::Pi5_8Gb];
+    const ALL: [Self; 3] = [Self::ThisHost, Self::LinuxGpu16Gb, Self::Pi5_8Gb];
 
     fn label(self) -> &'static str {
         match self {
             Self::ThisHost => "This Host",
-            Self::Pi4_4Gb => "Raspberry Pi 4 (4 GB)",
+            Self::LinuxGpu16Gb => "Linux / GPU LAN Host (16 GB+)",
             Self::Pi5_8Gb => "Raspberry Pi 5 (8 GB)",
         }
     }
@@ -578,10 +578,10 @@ impl RamPreviewTarget {
         const GIB: u64 = 1_073_741_824;
         match self {
             Self::ThisHost => host,
-            // 4 GB Pi 4 running HAOS (~1.1 GB OS/HA leaves ~2.9 GB free).
-            Self::Pi4_4Gb => MemorySnapshot {
-                total_bytes: 4 * GIB,
-                available_bytes: (2.9 * GIB as f64) as u64,
+            // Dedicated Ubuntu/Linux LAN server (16 GB RAM, GPU recommended).
+            Self::LinuxGpu16Gb => MemorySnapshot {
+                total_bytes: 16 * GIB,
+                available_bytes: 12 * GIB,
             },
             // 8 GB Pi 5 running HAOS (~1.3 GB OS/HA leaves ~6.7 GB free).
             Self::Pi5_8Gb => MemorySnapshot {
@@ -851,8 +851,8 @@ impl App {
             let prof = DriveProfileConfig::load(layout).profile;
             self.drive_profile = prof;
             if prof == DriveProfile::HomeAssistant {
-                self.ram_preview = RamPreviewTarget::Pi4_4Gb;
-                self.voice_target = VoiceTargetChoice::Single(EngineTarget::LINUX_ARM64);
+                self.ram_preview = RamPreviewTarget::LinuxGpu16Gb;
+                self.voice_target = VoiceTargetChoice::Single(EngineTarget::LINUX_X64);
             }
             let vp = VoicePrefs::load(layout);
             self.voice_keywords_input = vp.whistle_keywords.join(", ");

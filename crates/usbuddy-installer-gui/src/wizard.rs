@@ -400,8 +400,8 @@ fn primary_llm_candidates(
             ),
             (
                 "qwen3.5-2b-q4_k_m",
-                "Strongest reasoning & JSON tool accuracy that still fits 4 GB devices.",
-                "Tighter RAM margin (~1.1 GiB left) and ~4–6 tok/s on a Pi 4 CPU.",
+                "Compact reasoning & JSON tool accuracy for tight 8 GB hosts.",
+                "Simpler conversation quality than 7B–9B models on a LAN GPU box.",
             ),
             (
                 "lfm2.5-1.2b-instruct-q4_k_m",
@@ -527,7 +527,7 @@ const STT_CHOICES: &[VoiceChoiceInfo] = &[
         title: "Whisper Base (English)",
         size_label: "141 MiB",
         pros: "Higher English accuracy on varied accents and background noise.",
-        tradeoff: "9× larger & slower on Pi 4 CPU; no keyword biasing.",
+        tradeoff: "9× larger & heavier on CPU; no keyword biasing.",
     },
     VoiceChoiceInfo {
         id: "moonshine-tiny-en",
@@ -543,14 +543,14 @@ const TTS_CHOICES: &[VoiceChoiceInfo] = &[
         id: "piper-en-us-lessac-medium",
         title: "Piper — Lessac (US English)",
         size_label: "60 MiB",
-        pros: "Real-time CPU speech even on Raspberry Pi 4; crisp & reliable.",
+        pros: "Fast, reliable real-time CPU speech synthesis.",
         tradeoff: "Single voice; slightly more synthetic than Kokoro.",
     },
     VoiceChoiceInfo {
         id: "piper-en-gb-alba-medium",
         title: "Piper — Alba (UK English)",
         size_label: "60 MiB",
-        pros: "Fast real-time British English voice on Pi 4 / Pi 5.",
+        pros: "Fast real-time British English voice.",
         tradeoff: "Single voice.",
     },
     VoiceChoiceInfo {
@@ -558,7 +558,7 @@ const TTS_CHOICES: &[VoiceChoiceInfo] = &[
         title: "Kokoro Int8 (11 English voices)",
         size_label: "106 MiB",
         pros: "Much more natural studio-grade voices with 11 speaker options.",
-        tradeoff: "Heavier CPU cost — best on Pi 5 or desktop/laptop.",
+        tradeoff: "Heavier CPU cost — best on a Linux LAN host, Pi 5, or desktop.",
     },
 ];
 
@@ -567,7 +567,7 @@ const SYSTEMONE_CHOICES: &[VoiceChoiceInfo] = &[
         id: "laya-q8_0",
         title: "Laya Q8_0 (Text decisions)",
         size_label: "580 MiB",
-        pros: "Zero-token Yes/No & scoring decisions for HA automations; tiny & fast on Pi 4.",
+        pros: "Zero-token Yes/No & scoring decisions for HA automations; tiny & fast.",
         tradeoff: "Text-only (cannot inspect camera snapshots).",
     },
     VoiceChoiceInfo {
@@ -646,9 +646,8 @@ impl App {
                     self.selected_preset_id = None;
                     match prof {
                         DriveProfile::HomeAssistant => {
-                            self.ram_preview = RamPreviewTarget::Pi4_4Gb;
-                            self.voice_target =
-                                VoiceTargetChoice::Single(EngineTarget::LINUX_ARM64);
+                            self.ram_preview = RamPreviewTarget::LinuxGpu16Gb;
+                            self.voice_target = VoiceTargetChoice::Single(EngineTarget::LINUX_X64);
                         }
                         DriveProfile::ChatOnTheGo | DriveProfile::MimirMeetings => {
                             self.ram_preview = RamPreviewTarget::ThisHost;
@@ -689,14 +688,14 @@ impl App {
                 let targets: [(RamPreviewTarget, &str, String); 3] = [
                     (RamPreviewTarget::ThisHost, "This Computer", host_summary),
                     (
-                        RamPreviewTarget::Pi4_4Gb,
-                        "Raspberry Pi 4 (4 GB)",
-                        "~2.9 GiB free under HAOS · sub-2B models + Needle 3.".into(),
+                        RamPreviewTarget::LinuxGpu16Gb,
+                        "Linux / GPU LAN Host (16 GB+)",
+                        "Recommended for HA Assist · fast 7B–9B tool calling + voice.".into(),
                     ),
                     (
                         RamPreviewTarget::Pi5_8Gb,
                         "Raspberry Pi 5 (8 GB)",
-                        "~6.7 GiB free under HAOS · 4B vision + Kokoro TTS.".into(),
+                        "Lightweight / experimental · ~6.7 GiB free · 2B–4B + voice.".into(),
                     ),
                 ];
 
@@ -723,7 +722,10 @@ impl App {
                 if let Some(rt) = picked_hw {
                     self.ram_preview = rt;
                     match rt {
-                        RamPreviewTarget::Pi4_4Gb | RamPreviewTarget::Pi5_8Gb => {
+                        RamPreviewTarget::LinuxGpu16Gb => {
+                            self.voice_target = VoiceTargetChoice::Single(EngineTarget::LINUX_X64);
+                        }
+                        RamPreviewTarget::Pi5_8Gb => {
                             self.voice_target =
                                 VoiceTargetChoice::Single(EngineTarget::LINUX_ARM64);
                         }
@@ -823,8 +825,11 @@ impl App {
                                 "Will install llama.cpp + USBuddy runtime for all 6 platforms (macOS, Linux, Raspberry Pi ARM64, Windows)."
                             } else {
                                 match self.ram_preview {
-                                    RamPreviewTarget::Pi4_4Gb | RamPreviewTarget::Pi5_8Gb => {
-                                        "Will install llama.cpp + USBuddy runtime for Raspberry Pi (linux-arm64) + this machine."
+                                    RamPreviewTarget::LinuxGpu16Gb => {
+                                        "Will install llama.cpp + USBuddy runtime for Linux x64 LAN host + this machine."
+                                    }
+                                    RamPreviewTarget::Pi5_8Gb => {
+                                        "Will install llama.cpp + USBuddy runtime for Raspberry Pi 5 (linux-arm64) + this machine."
                                     }
                                     RamPreviewTarget::ThisHost => {
                                         "Will install llama.cpp + USBuddy runtime for this computer."
@@ -981,7 +986,7 @@ impl App {
                         "Voice Output — Spoken Replies (Wyoming TTS)",
                         Some("Recommended"),
                         "Lets Home Assistant voice satellites speak responses back aloud locally.",
-                        "Adds 60–106 MiB on disk; Piper is fastest on Pi 4, Kokoro sounds most natural on Pi 5+.",
+                        "Adds 60–106 MiB on disk; Piper is fastest on CPU, Kokoro sounds most natural.",
                     );
                     if self.wizard_recipe.include_tts {
                         ui.add_space(6.0);
@@ -1472,21 +1477,22 @@ impl App {
         };
         let active = current.active.clone();
         let portable = self.wizard_recipe.portable_all_platforms;
-        let target_is_pi = matches!(
-            self.ram_preview,
-            RamPreviewTarget::Pi4_4Gb | RamPreviewTarget::Pi5_8Gb
-        );
+        let remote_linux_target = match self.ram_preview {
+            RamPreviewTarget::LinuxGpu16Gb => Some(EngineTarget::LINUX_X64),
+            RamPreviewTarget::Pi5_8Gb => Some(EngineTarget::LINUX_ARM64),
+            RamPreviewTarget::ThisHost => None,
+        };
         let engine_sel = if portable {
             EngineSelection::AllPlatforms
-        } else if target_is_pi {
-            EngineSelection::Named(EngineTarget::LINUX_ARM64)
+        } else if let Some(target) = remote_linux_target {
+            EngineSelection::Named(target)
         } else {
             EngineSelection::CurrentHost
         };
         let voice_targets = if portable {
             EngineTarget::ALL.to_vec()
-        } else if target_is_pi {
-            vec![EngineTarget::LINUX_ARM64]
+        } else if let Some(target) = remote_linux_target {
+            vec![target]
         } else {
             self.voice_target.resolve()
         };
@@ -1501,7 +1507,7 @@ impl App {
             .collect();
 
         let ready = self.readiness();
-        let need_llm_engine = !ready.engine_ok || portable || target_is_pi;
+        let need_llm_engine = !ready.engine_ok || portable || remote_linux_target.is_some();
         if !need_llm_engine && needed_voice_engines.is_empty() && missing_voice.is_empty() {
             return;
         }
@@ -1552,12 +1558,12 @@ impl App {
                 }
             }
 
-            // 2. Cross-platform release runtimes when building for Pi or All-6 Portable
-            if portable || target_is_pi {
+            // 2. Cross-platform release runtimes when building for a remote Linux host or All-6 Portable
+            if portable || remote_linux_target.is_some() {
                 let rt_sel = if portable {
                     EngineSelection::AllPlatforms
                 } else {
-                    EngineSelection::Named(EngineTarget::LINUX_ARM64)
+                    EngineSelection::Named(remote_linux_target.unwrap())
                 };
                 let log_tx = tx.clone();
                 let prog_cb = prog.clone();

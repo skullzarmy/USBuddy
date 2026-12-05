@@ -1,5 +1,5 @@
 name: USBuddy Local AI
-version: "0.1.9"
+version: "0.1.10"
 slug: usbuddy
 stage: experimental
 description: Local LLM (Ollama + OpenAI) and Wyoming Voice off your USBuddy stick
@@ -18,7 +18,7 @@ map:
 options:
   drive_path: ""
   preload_model: "auto"
-  context_length: 4096
+  context_length: 24576
   kv_cache_type: "q8_0"
   idle_timeout_secs: 0
   wyoming_stt_port: 10300

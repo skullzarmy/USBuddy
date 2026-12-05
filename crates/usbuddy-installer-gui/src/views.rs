@@ -91,7 +91,7 @@ impl App {
                 app.ui_mode = UiMode::Guided;
                 app.current_page = Page::Setup;
                 app.drive_profile = DriveProfile::HomeAssistant;
-                app.ram_preview = RamPreviewTarget::Pi4_4Gb;
+                app.ram_preview = RamPreviewTarget::LinuxGpu16Gb;
                 app.sync_wizard_recipe_defaults();
                 app.wizard_step = WizardStep::Recipe;
             }
@@ -99,7 +99,7 @@ impl App {
                 app.ui_mode = UiMode::Guided;
                 app.current_page = Page::Setup;
                 app.drive_profile = DriveProfile::HomeAssistant;
-                app.ram_preview = RamPreviewTarget::Pi4_4Gb;
+                app.ram_preview = RamPreviewTarget::LinuxGpu16Gb;
                 app.wizard_step = WizardStep::Install;
             }
             ShotTarget::AdvancedModels => {
@@ -1097,9 +1097,8 @@ impl App {
                     self.selected_preset_id = None;
                     match prof {
                         DriveProfile::HomeAssistant => {
-                            self.voice_target =
-                                VoiceTargetChoice::Single(EngineTarget::LINUX_ARM64);
-                            self.ram_preview = RamPreviewTarget::Pi4_4Gb;
+                            self.voice_target = VoiceTargetChoice::Single(EngineTarget::LINUX_X64);
+                            self.ram_preview = RamPreviewTarget::LinuxGpu16Gb;
                             self.model_category = ModelCategoryFilter::FitsTarget;
                         }
                         DriveProfile::ChatOnTheGo | DriveProfile::MimirMeetings => {
@@ -1469,7 +1468,7 @@ impl App {
         // 1. Clean single-card Starter Bundle bar (replaces 5 sprawling buttons)
         let presets = catalog.stick_presets();
         let default_preset_id = match self.drive_profile {
-            DriveProfile::HomeAssistant => "pi4-ha-8gb",
+            DriveProfile::HomeAssistant => "ha-lan-16gb",
             DriveProfile::MimirMeetings => "mimir-notes-16gb",
             DriveProfile::ChatOnTheGo => "pocket-16gb",
             DriveProfile::AllInOne => "coder-64gb",
@@ -3075,9 +3074,9 @@ mod tests {
 
             let mut app = App::new(Some(tmp.path().to_path_buf()));
 
-            // 1. Verify all 4 Guided Mode steps (across Home Assistant Pi 4 & Chat on the Go)
+            // 1. Verify all 4 Guided Mode steps (across Home Assistant LAN & Chat on the Go)
             for (profile, hw) in [
-                (DriveProfile::HomeAssistant, RamPreviewTarget::Pi4_4Gb),
+                (DriveProfile::HomeAssistant, RamPreviewTarget::LinuxGpu16Gb),
                 (DriveProfile::ChatOnTheGo, RamPreviewTarget::ThisHost),
                 (DriveProfile::MimirMeetings, RamPreviewTarget::ThisHost),
                 (DriveProfile::AllInOne, RamPreviewTarget::Pi5_8Gb),

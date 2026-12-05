@@ -1,6 +1,6 @@
 # Getting Started
 
-This guide walks through preparing your first USBuddy drive, choosing hardware that won't stall model loads, and launching the runtime on desktop or Raspberry Pi.
+This guide walks through preparing your first USBuddy drive (or local LAN folder), choosing hardware that won't stall model loads, and launching the runtime on desktop or a Linux LAN server.
 
 ## 1. Build or download the installer
 
@@ -31,7 +31,7 @@ The GUI opens in **Guided** mode by default. A toggle in the top-left sidebar sw
 
 ### Guided Mode (recommended for first-time setup)
 
-1. **Goal & Drive:** Pick what the stick is for (Chat on the Go, Home Assistant, USBuddy x Mimir, or All-in-One), select the hardware that will run it (this computer, Raspberry Pi 4 4 GB, or Raspberry Pi 5 8 GB), and choose your target USB drive.
+1. **Goal & Drive:** Pick what the setup is for (Chat on the Go, Home Assistant, USBuddy x Mimir, or All-in-One), select the hardware that will run it (this computer, Linux / GPU LAN host 16 GB+, or Raspberry Pi 5 8 GB), and choose your target USB drive or local folder.
 2. **Your Recipe:** Review the required parts (engine + runtime and a primary LLM filtered to models that actually fit your selected RAM budget) alongside optional add-ons like Needle 3 tool routing, speech-to-text, text-to-speech, System-1 decision models, or coding specialists. Every candidate lists its real size, computed fit band, pros, and trade-offs.
 3. **Review & Install:** Inspect the itemized download list and click **Install Everything in Recipe**. The installer initializes the drive if needed, saves your profile and voice preferences, downloads LLMs in parallel (tuned automatically to your drive's measured write speed), and installs the matching engines.
 4. **Launch:** Open the drive folder or click **Eject Drive** once everything verifies.
@@ -61,22 +61,23 @@ The installer also monitors mount presence every ~1.25 seconds. If the stick is 
 For headless Linux boxes or scripted builds, use `usbuddy-installer-cli`:
 
 ```sh
-# Initialize the drive and install the engine for this host (or --all-platforms)
-usbuddy-installer-cli init --drive /Volumes/USBUDDY --version 0.1.5
-usbuddy-installer-cli engine install --drive /Volumes/USBUDDY
+# Initialize a drive or local folder and install the engine for this host (or `all`)
+usbuddy-installer-cli drive init /opt/usbuddy 0.1.10 --profile home-assistant
+usbuddy-installer-cli engine install /opt/usbuddy host
 
-# Fetch the catalog and download a model (SHA256 verified automatically)
-usbuddy-installer-cli catalog refresh --drive /Volumes/USBUDDY
-usbuddy-installer-cli model download --drive /Volumes/USBUDDY qwen3.5-9b-q4_k_m
+# Fetch the catalog, set license scope, and download a model (SHA256 verified)
+usbuddy-installer-cli catalog refresh /opt/usbuddy
+usbuddy-installer-cli license set-prefs /opt/usbuddy all
+usbuddy-installer-cli model download /opt/usbuddy qwen2.5-7b-instruct-q4_k_m
 ```
 
-## 5. Launching from the stick
+## 5. Launching from the stick or folder
 
-Once provisioned, the drive root holds native launcher scripts:
+Once provisioned, the root directory holds native launcher scripts:
 
 - **macOS:** double-click `USBuddy.command`
 - **Windows:** double-click `USBuddy.bat`
 - **Linux desktop:** run `./USBuddy.sh`
-- **Headless Raspberry Pi / Home Assistant:** run `./USBuddy-HA.sh`
+- **Headless Linux LAN / Home Assistant:** run `./USBuddy-HA.sh` (or install the `systemd` service in [Home Assistant](HOME-ASSISTANT.md))
 
 On macOS and Windows, unsigned binaries trigger Gatekeeper or SmartScreen on first run. Release artifacts are verified via `SHA256SUMS.txt`, CycloneDX SBOMs, and SLSA build provenance rather than paid commercial signing certificates. See [Verification](VERIFICATION.md) for the full verification procedure.

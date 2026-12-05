@@ -30,8 +30,8 @@ Carry private chat, vision, in-RAM document drop, offline Kiwix `.zim` knowledge
 
 Read the guide: [docs/CHAT-ON-THE-GO.md](docs/CHAT-ON-THE-GO.md)
 
-### Home Assistant Voice & AI Appliance *(Experimental)*
-Plug the stick into a Raspberry Pi 4/5, Home Assistant Green/Yellow, or Linux server and start `./USBuddy-HA.sh` (or install the HAOS add-on directly via the button below). USBuddy exposes Home Assistant's native Ollama API (`:8765`), pure-Rust Wyoming STT (`:10300`) and TTS (`:10200`) servers with zero Python dependencies, Needle 3 fast-path tool calling (~30 ms on CPU), and System-1 decision models (`Laya` and `Liquid d1-omni 600M`) for automations.
+### Home Assistant Voice & AI Backend *(Experimental)*
+Run USBuddy as a local LAN AI service on an Ubuntu/Linux box (installed directly into a local folder like `/opt/usbuddy` with `systemd`, GPU recommended) or via the HAOS add-on on an x86-64 Mini PC or 8 GB+ Raspberry Pi 5. USBuddy exposes Home Assistant's native Ollama API (`:8765`), pure-Rust Wyoming STT (`:10300`) and TTS (`:10200`) servers with zero Python dependencies, Needle 3 fast-path tool calling, and System-1 decision models (`Laya` and `Liquid d1-omni 600M`) for automations.
 
 [![Open your Home Assistant instance and show the add add-on repository dialog with a pre-filled URL.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fskullzarmy%2FUSBuddy)
 

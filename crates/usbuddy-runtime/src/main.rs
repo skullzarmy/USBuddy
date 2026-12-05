@@ -733,7 +733,14 @@ async fn serve_http(
             } else {
                 Some(target_model.as_str())
             };
-            match ensure_bridge_model(&preload_state, req, prefs.bridge_ctx_tokens).await {
+            let initial_ctx = preload_state
+                .ctx_override
+                .unwrap_or(if preload_state.ha_override {
+                    24_576
+                } else {
+                    prefs.bridge_ctx_tokens
+                });
+            match ensure_bridge_model(&preload_state, req, initial_ctx).await {
                 Ok(id) => eprintln!("USBuddy: preloaded model '{id}' — ready for requests"),
                 Err(e) => eprintln!("USBuddy: preload failed ({}): {}", target_model, e.message),
             }
@@ -1327,6 +1334,19 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
     }
 
     let mut cmd = std::process::Command::new(&llama_bin);
+    // Ensure sibling GPU/runtime shared libraries (libggml-cuda.so,
+    // libggml-vulkan.so, libcudart.so, libggml-hip.so) next to `llama-server`
+    // resolve cleanly on Linux LAN hosts without system-wide installation.
+    #[cfg(target_os = "linux")]
+    if let Some(bin_dir) = llama_bin.parent() {
+        let mut paths = vec![bin_dir.to_path_buf()];
+        if let Some(existing) = std::env::var_os("LD_LIBRARY_PATH") {
+            paths.extend(std::env::split_paths(&existing));
+        }
+        if let Ok(joined) = std::env::join_paths(paths) {
+            cmd.env("LD_LIBRARY_PATH", joined);
+        }
+    }
     cmd.arg("--model")
         .arg(&params.model_path)
         .arg("--port")
@@ -1341,6 +1361,13 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
         // Cline/Continue/Roo simply doesn't work — and templated models get
         // better-formed prompts in the chat UI too.
         .arg("--jinja");
+
+    // In Home Assistant mode, pin a single KV slot (`--parallel 1`) so
+    // llama-server doesn't split context across 4 slots and keeps HA's ~15k
+    // system+tools prompt prefix cached warm in slot 0 across turns.
+    if state.ha_override {
+        cmd.arg("--parallel").arg("1");
+    }
 
     // System-1 decision models (Laya, Liquid d1-omni) evaluate state + questions
     // in a single batch forward pass, requiring `-b` / `-ub` >= context batch.
@@ -2201,12 +2228,19 @@ fn resolve_bridge_model(state: &RuntimeState, name: &str, ctx_tokens: u32) -> Op
         }
     });
 
-    let default_ctx = if is_sbc && state.ha_override && ctx_tokens > 4_096 {
-        4_096
-    } else {
+    let requested_ctx = if ctx_tokens > 0 {
         ctx_tokens
+    } else if let Some(ov) = state.ctx_override {
+        ov
+    } else if state.ha_override && !is_sbc {
+        // Home Assistant's Control Home Assistant (Assist) tool schemas are
+        // ~12k–15k tokens out of the box; default to 24k on 8 GB+ hosts.
+        24_576
+    } else if is_sbc && state.ha_override {
+        16_384
+    } else {
+        prefs.bridge_ctx_tokens
     };
-    let requested_ctx = state.ctx_override.unwrap_or(default_ctx);
     let mut chosen_ctx = bridge::clamp_ctx_tokens(requested_ctx, trained_cap);
 
     let kv_f16 = arch
@@ -2216,10 +2250,10 @@ fn resolve_bridge_model(state: &RuntimeState, name: &str, ctx_tokens: u32) -> Op
     let kv_bytes_per_token = kv_cache_type.scaled_kv_bytes_per_token(kv_f16);
     let overhead = runtime_overhead_for_host(memory);
 
-    // Step context down cleanly (e.g. 16384 -> 8192 -> 4096 -> 2048 -> 1024)
-    // if the initial context would spill into Red band on this host.
+    // Step context down cleanly if the requested context would spill into Red
+    // band on this host.
     let mut candidates = vec![chosen_ctx];
-    for step in [8_192u32, 4_096, 2_048, 1_024] {
+    for step in [24_576u32, 16_384, 8_192, 4_096, 2_048, 1_024] {
         if step < chosen_ctx {
             candidates.push(step);
         }
@@ -2831,7 +2865,18 @@ async fn ollama_inference(
         }
     }
 
-    let ctx_tokens = requested_ctx.unwrap_or(prefs.bridge_ctx_tokens);
+    let default_ha_ctx = state.ctx_override.unwrap_or(if state.ha_override {
+        24_576
+    } else {
+        prefs.bridge_ctx_tokens
+    });
+    // Honor an explicit `options.num_ctx` from Home Assistant when it is larger
+    // than our default, while keeping the preloaded context when HA sends a
+    // smaller default (like 8192) so llama-server doesn't thrash-reload.
+    let ctx_tokens = match requested_ctx {
+        Some(n) if n > default_ha_ctx => n,
+        _ => default_ha_ctx,
+    };
     let served_model = ensure_bridge_model(&state, requested_model.as_deref(), ctx_tokens).await?;
     touch_activity(&state);
 
