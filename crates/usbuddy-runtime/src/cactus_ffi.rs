@@ -32,6 +32,7 @@ type FnInit = unsafe extern "C" fn(*const c_char, *const c_char, *const c_char) 
 type FnComplete =
     unsafe extern "C" fn(*const c_char, *const c_float, c_int, c_int, *mut c_char, c_int) -> c_int;
 type FnReset = unsafe extern "C" fn();
+type FnSetThreads = unsafe extern "C" fn(c_int);
 type FnTranscribe = unsafe extern "C" fn(
     *const c_float,
     c_int,
@@ -54,6 +55,11 @@ struct LoadedCactus {
     fn_transcribe: FnTranscribe,
     loaded_whistle: Option<PathBuf>,
     loaded_needle: Option<PathBuf>,
+    /// Cached `(system_prompt, tools_json)` already prefilled in Needle 3's KV
+    /// cache via `cactus_init`. When unchanged across turns, `cactus_reset()`
+    /// rewinds only the user turn in 0 ms without re-prefilling thousands of
+    /// prefix tokens.
+    cached_needle_prefix: Option<(String, String)>,
 }
 
 // Safety: all access to `LoadedCactus` is serialized through a single global
@@ -101,6 +107,10 @@ unsafe fn load_library(lib_path: &Path) -> Result<LoadedCactus, String> {
         .map_err(|e| format!("libcactus missing cactus_reset: {e}"))?;
     let fn_transcribe: FnTranscribe = *unsafe { lib.get(b"cactus_transcribe\0") }
         .map_err(|e| format!("libcactus missing cactus_transcribe: {e}"))?;
+    if let Ok(fn_set_threads) = unsafe { lib.get::<FnSetThreads>(b"cactus_set_threads\0") } {
+        // 0 tells Cactus 4.2+ to auto-select the optimal CPU thread count.
+        unsafe { (*fn_set_threads)(0) };
+    }
 
     Ok(LoadedCactus {
         lib_path: lib_path.to_path_buf(),
@@ -114,6 +124,7 @@ unsafe fn load_library(lib_path: &Path) -> Result<LoadedCactus, String> {
         fn_transcribe,
         loaded_whistle: None,
         loaded_needle: None,
+        cached_needle_prefix: None,
     })
 }
 
@@ -141,7 +152,7 @@ impl LoadedCactus {
         let bytes = fs::read(path)
             .map_err(|e| format!("failed to read cactus weights {}: {e}", path.display()))?;
         let rc = unsafe { (self.fn_load)(bytes.as_ptr(), bytes.len() as c_ulonglong) };
-        if rc != 0 {
+        if rc < 0 {
             return Err(format!(
                 "cactus_load({}) failed (rc={rc}): {}",
                 path.display(),
@@ -150,7 +161,10 @@ impl LoadedCactus {
         }
         match expected_mask {
             CACTUS_SPEECH => self.loaded_whistle = Some(path.to_path_buf()),
-            CACTUS_TEXT => self.loaded_needle = Some(path.to_path_buf()),
+            CACTUS_TEXT => {
+                self.loaded_needle = Some(path.to_path_buf());
+                self.cached_needle_prefix = None;
+            }
             _ => {}
         }
         Ok(())
@@ -284,18 +298,33 @@ pub fn run_needle3_route(
         ));
     }
     let sys_c = CString::new(system_prompt).map_err(|e| format!("invalid system prompt: {e}"))?;
-    let tools_c = CString::new(tools_json).map_err(|e| format!("invalid tools json: {e}"))?;
+    let tools_c =
+        CString::new(tools_json.as_str()).map_err(|e| format!("invalid tools json: {e}"))?;
     let input_c = CString::new(user_input).map_err(|e| format!("invalid input: {e}"))?;
 
     with_cactus(lib_path, |engine| {
         engine.ensure_model_loaded(needle_path, CACTUS_TEXT)?;
-        unsafe { (engine.fn_reset)() };
-        let init_rc = unsafe { (engine.fn_init)(sys_c.as_ptr(), tools_c.as_ptr(), ptr::null()) };
-        if init_rc != 0 {
-            return Err(format!(
-                "cactus_init(needle3) failed (rc={init_rc}): {}",
-                engine.last_error()
-            ));
+        let prefix_unchanged = engine
+            .cached_needle_prefix
+            .as_ref()
+            .is_some_and(|(s, t)| s == system_prompt && t == &tools_json);
+        if prefix_unchanged {
+            // Rewind only the previous user turn while keeping the prefilled
+            // system + tools KV cache intact (0 ms instead of re-prefilling!).
+            unsafe { (engine.fn_reset)() };
+        } else {
+            // Cactus 4.2+ `cactus_init` returns >= 0 (prefilled prefix token
+            // count) on success, and < 0 on error.
+            let init_rc =
+                unsafe { (engine.fn_init)(sys_c.as_ptr(), tools_c.as_ptr(), ptr::null()) };
+            if init_rc < 0 {
+                engine.cached_needle_prefix = None;
+                return Err(format!(
+                    "cactus_init(needle3) failed (rc={init_rc}): {}",
+                    engine.last_error()
+                ));
+            }
+            engine.cached_needle_prefix = Some((system_prompt.to_string(), tools_json.clone()));
         }
         let mut out = vec![0u8; COMPLETE_BUF_CAP];
         let rc = unsafe {
@@ -309,8 +338,10 @@ pub fn run_needle3_route(
             )
         };
         if rc < 0 {
+            // Invalidate cached prefix on completion error so next turn re-inits cleanly.
+            engine.cached_needle_prefix = None;
             return Err(format!(
-                "cactus_complete(needle3) failed: {}",
+                "cactus_complete(needle3) failed (rc={rc}): {}",
                 engine.last_error()
             ));
         }
