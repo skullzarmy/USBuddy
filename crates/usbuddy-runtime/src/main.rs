@@ -2836,13 +2836,14 @@ async fn ollama_inference(
 
     if !is_generate && let Some(stats) = ollama::compact_ha_request_tools(&mut req_json) {
         eprintln!(
-            "USBuddy HA: prompt sys={:.1} KB, tools {} -> {} ({:.1} KB -> {:.1} KB, {} active domains)",
+            "USBuddy HA: prompt sys={:.1} KB, tools {} -> {} ({:.1} KB -> {:.1} KB, {} active domains) [kept: {}]",
             stats.system_bytes as f64 / 1024.0,
             stats.before_count,
             stats.after_count,
             stats.before_bytes as f64 / 1024.0,
             stats.after_bytes as f64 / 1024.0,
             stats.active_domain_count,
+            stats.kept_names.join(", "),
         );
     }
 
@@ -3937,6 +3938,7 @@ async fn maybe_handle_with_needle3(
         return Ok(None);
     }
 
+    let needle_start = std::time::Instant::now();
     let layout = state.layout.clone();
     let needle_res = tokio::task::spawn_blocking(move || {
         voice_runtime::try_needle3_route(&layout, &system_prompt, &tools, &user_input)
@@ -3958,8 +3960,20 @@ async fn maybe_handle_with_needle3(
         }
     };
 
+    let elapsed_ms = needle_start.elapsed().as_millis();
     let meets_conf = is_explicit_needle || decision.confidence >= voice_prefs.needle_min_confidence;
     if !decision.function_calls.is_empty() && meets_conf {
+        let names: Vec<&str> = decision
+            .function_calls
+            .iter()
+            .map(|c| c.name.as_str())
+            .collect();
+        eprintln!(
+            "USBuddy: needle3 routed -> [{}] (conf={:.2}, {}ms)",
+            names.join(", "),
+            decision.confidence,
+            elapsed_ms
+        );
         let tool_calls: Vec<serde_json::Value> = decision
             .function_calls
             .into_iter()
@@ -3988,6 +4002,13 @@ async fn maybe_handle_with_needle3(
             stream,
         )?));
     }
+    eprintln!(
+        "USBuddy: needle3 no-call/low-conf (calls={}, conf={:.2}, min={:.2}, {}ms); falling back to llama-server",
+        decision.function_calls.len(),
+        decision.confidence,
+        voice_prefs.needle_min_confidence,
+        elapsed_ms
+    );
     // Low confidence or off-topic refusal -> escalate seamlessly to llama-server!
     Ok(None)
 }
