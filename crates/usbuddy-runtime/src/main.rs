@@ -2831,8 +2831,18 @@ async fn ollama_inference(
     let body_bytes = axum::body::to_bytes(body, BRIDGE_BODY_LIMIT_BYTES)
         .await
         .map_err(|e| AppError::bad_request(format!("request body too large or unreadable: {e}")))?;
-    let req_json: serde_json::Value = serde_json::from_slice(&body_bytes)
+    let mut req_json: serde_json::Value = serde_json::from_slice(&body_bytes)
         .map_err(|e| AppError::bad_request(format!("invalid JSON body: {e}")))?;
+
+    if !is_generate && let Some(stats) = ollama::compact_ha_request_tools(&mut req_json) {
+        eprintln!(
+            "USBuddy HA: compacted tools {} -> {} ({:.1} KB -> {:.1} KB)",
+            stats.before_count,
+            stats.after_count,
+            stats.before_bytes as f64 / 1024.0,
+            stats.after_bytes as f64 / 1024.0,
+        );
+    }
 
     let (openai_req, stream, requested_ctx) = if is_generate {
         ollama::ollama_generate_to_openai_request(&req_json).map_err(AppError::bad_request)?

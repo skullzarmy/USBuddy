@@ -1,5 +1,5 @@
 name: USBuddy Local AI
-version: "0.1.10"
+version: "0.1.11"
 slug: usbuddy
 stage: experimental
 description: Local LLM (Ollama + OpenAI) and Wyoming Voice off your USBuddy stick
