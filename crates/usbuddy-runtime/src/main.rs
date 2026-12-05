@@ -1,14 +1,14 @@
 use std::{
     collections::HashMap,
     io::{BufRead, BufReader},
-    net::{IpAddr, Ipv4Addr, SocketAddr},
+    net::{IpAddr, Ipv4Addr, Ipv6Addr, SocketAddr},
     path::PathBuf,
     process::{Child, Stdio},
     sync::{
         Arc, Mutex,
         atomic::{AtomicU64, Ordering},
     },
-    time::{Duration, SystemTime, UNIX_EPOCH},
+    time::{Duration, Instant, SystemTime, UNIX_EPOCH},
 };
 
 use anyhow::Context;
@@ -397,15 +397,17 @@ fn print_homeassistant_banner(
         }
     );
     eprintln!("  HA LLM:   Settings -> Devices & Services -> Add Integration -> Ollama");
-    eprintln!("            URL: http://{display_host}:{port}");
+    eprintln!(
+        "            URL: http://localhost:{port}  (or http://127.0.0.1:{port}, or http://{display_host}:{port})"
+    );
     if let Some(stt) = voice.active_stt_model.as_deref() {
         eprintln!(
-            "  HA STT:   Add Integration -> Wyoming Protocol -> {display_host}:{stt_port} ({stt})"
+            "  HA STT:   Add Integration -> Wyoming Protocol -> localhost:{stt_port} ({stt})"
         );
     }
     if let Some(tts) = voice.active_tts_model.as_deref() {
         eprintln!(
-            "  HA TTS:   Add Integration -> Wyoming Protocol -> {display_host}:{tts_port} ({tts})"
+            "  HA TTS:   Add Integration -> Wyoming Protocol -> localhost:{tts_port} ({tts})"
         );
     }
     eprintln!("----------------------------------------------------------------");
@@ -499,6 +501,31 @@ fn run_serve(opts: ServeOptions) -> anyhow::Result<()> {
     // Tray event loop on the main thread. Returns / diverges only when
     // the user clicks Quit, at which point we signal shutdown and exit.
     crate::tray::run_tray(state, url)
+}
+
+/// Best-effort IPv6 companion listener (`IPV6_V6ONLY = true`) so `http://localhost:PORT`
+/// works seamlessly over both IPv4 (`127.0.0.1`) and IPv6 (`[::1]`) on Linux/HAOS,
+/// macOS, and Windows without colliding with the IPv4 listener.
+pub(crate) fn bind_ipv6_companion(bind: IpAddr, port: u16) -> Option<TcpListener> {
+    let v6_ip = match bind {
+        IpAddr::V4(v4) if v4.is_unspecified() => Ipv6Addr::UNSPECIFIED,
+        IpAddr::V4(v4) if v4.is_loopback() => Ipv6Addr::LOCALHOST,
+        _ => return None,
+    };
+    let addr = SocketAddr::new(IpAddr::V6(v6_ip), port);
+    let sock = socket2::Socket::new(
+        socket2::Domain::IPV6,
+        socket2::Type::STREAM,
+        Some(socket2::Protocol::TCP),
+    )
+    .ok()?;
+    let _ = sock.set_only_v6(true);
+    let _ = sock.set_reuse_address(true);
+    sock.set_nonblocking(true).ok()?;
+    sock.bind(&addr.into()).ok()?;
+    sock.listen(1024).ok()?;
+    let std_listener: std::net::TcpListener = sock.into();
+    TcpListener::from_std(std_listener).ok()
 }
 
 async fn serve_http(
@@ -648,6 +675,12 @@ async fn serve_http(
 
     let addr = SocketAddr::new(bind, port);
     let listener = TcpListener::bind(addr).await?;
+    let ipv6_listener = bind_ipv6_companion(bind, port);
+    if let Some(ref l6) = ipv6_listener
+        && let Ok(a6) = l6.local_addr()
+    {
+        eprintln!("USBuddy runtime also listening on http://{a6} (IPv6)");
+    }
 
     // Start pure-Rust Home Assistant Wyoming TCP servers when Home Assistant
     // mode is active and matching STT / TTS engines+models are installed.
@@ -709,6 +742,17 @@ async fn serve_http(
 
     let shutdown_signal = state.shutdown.clone();
     let kill_on_exit = state.llama_process.clone();
+    if let Some(l6) = ipv6_listener {
+        let app6 = app.clone();
+        let shutdown6 = state.shutdown.clone();
+        tokio::spawn(async move {
+            let _ = axum::serve(l6, app6)
+                .with_graceful_shutdown(async move {
+                    shutdown6.notified().await;
+                })
+                .await;
+        });
+    }
     let serve_result = axum::serve(listener, app)
         .with_graceful_shutdown(async move {
             shutdown_signal.notified().await;
@@ -978,7 +1022,28 @@ async fn origin_guard(
         return Ok(resp);
     }
 
+    let method = req.method().clone();
+    let path_str = path.to_string();
+    let log_ha = state.ha_override
+        && matches!(
+            path_str.as_str(),
+            "/api/version"
+                | "/api/tags"
+                | "/api/ps"
+                | "/api/show"
+                | "/api/chat"
+                | "/api/generate"
+                | "/api/systemone"
+        );
+    let started = Instant::now();
     let mut resp = next.run(req).await;
+    if log_ha {
+        eprintln!(
+            "USBuddy HA: {method} {path_str} -> {} ({}ms)",
+            resp.status().as_u16(),
+            started.elapsed().as_millis()
+        );
+    }
     if is_ext_origin && let Some(ext_origin) = origin.as_deref() {
         attach_extension_cors_headers(resp.headers_mut(), ext_origin);
     }
@@ -4110,5 +4175,19 @@ mod tests {
                 .iter()
                 .any(|c| c == "tools")
         );
+    }
+
+    #[tokio::test]
+    async fn ipv6_companion_binds_alongside_ipv4_without_conflict() {
+        let v4 = TcpListener::bind(SocketAddr::new(IpAddr::V4(Ipv4Addr::LOCALHOST), 0))
+            .await
+            .unwrap();
+        let port = v4.local_addr().unwrap().port();
+        // On IPv6-capable hosts this binds [::1]:port with IPV6_V6ONLY=true
+        // right alongside 127.0.0.1:port without EADDRINUSE.
+        if let Some(v6) = bind_ipv6_companion(IpAddr::V4(Ipv4Addr::LOCALHOST), port) {
+            assert_eq!(v6.local_addr().unwrap().port(), port);
+            assert!(v6.local_addr().unwrap().ip().is_ipv6());
+        }
     }
 }

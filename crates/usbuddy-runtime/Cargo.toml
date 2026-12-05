@@ -17,6 +17,7 @@ libloading.workspace = true
 reqwest.workspace = true
 serde.workspace = true
 serde_json.workspace = true
+socket2 = "0.6"
 tao = "0.30"
 tempfile.workspace = true
 toml.workspace = true

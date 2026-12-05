@@ -1,5 +1,5 @@
 name: USBuddy Local AI
-version: "0.1.8"
+version: "0.1.9"
 slug: usbuddy
 stage: experimental
 description: Local LLM (Ollama + OpenAI) and Wyoming Voice off your USBuddy stick
@@ -10,15 +10,7 @@ arch:
 startup: services
 boot: auto
 init: false
-host_network: false
-ports:
-  8765/tcp: 8765
-  10300/tcp: 10300
-  10200/tcp: 10200
-ports_description:
-  8765/tcp: USBuddy Ollama + OpenAI LLM API port
-  10300/tcp: Wyoming STT port (Whistle / whisper.cpp / sherpa-onnx)
-  10200/tcp: Wyoming TTS port (Piper / Kokoro)
+host_network: true
 map:
   - media:rw
   - share:ro

@@ -70,22 +70,19 @@ USBuddy enforces an anti-swap RAM gate read from each model's GGUF header and re
 
 ---
 
-## Step 3: Find your add-on hostname and connect integrations
+## Step 3: Connect Home Assistant integrations
 
-Check the **Hostname** field on this add-on's **Info** tab in Home Assistant:
-- If installed from the GitHub repository, Supervisor assigns a prefixed hostname such as `<repo_hash>-usbuddy` (for example `a1b2c3d4-usbuddy`).
-- If installed manually under `/addons/local/usbuddy/`, the hostname is `local-usbuddy`.
-- You can also use `localhost` or your Home Assistant host's LAN IP because ports `8765`, `10300`, and `10200` are mapped to the host.
+The add-on uses `host_network: true` and binds both IPv4 and IPv6 directly on your Home Assistant host — no container hostname lookup or Docker port proxy is needed.
 
 ### Connect the LLM (built-in Ollama integration)
 1. Go to **Settings -> Devices & Services -> Add Integration -> Ollama**.
-2. Enter `http://<addon-hostname>:8765` (for example `http://localhost:8765` or the exact Hostname shown on the Info tab) and submit.
+2. Enter **`http://localhost:8765`** (or `http://127.0.0.1:8765`) and submit.
 3. Home Assistant automatically discovers every GGUF model on your stick.
 
 ### Connect local Voice (built-in Wyoming Protocol integration)
 1. Go to **Settings -> Devices & Services -> Add Integration -> Wyoming Protocol**.
-2. Add STT: Host `<addon-hostname>` (or `localhost`), Port **`10300`** (default).
-3. Add Wyoming Protocol a second time for TTS: Host `<addon-hostname>` (or `localhost`), Port **`10200`** (default).
+2. Add STT: Host **`localhost`** (or `127.0.0.1`), Port **`10300`** (default).
+3. Add Wyoming Protocol a second time for TTS: Host **`localhost`** (or `127.0.0.1`), Port **`10200`** (default).
 
 ### Wire up your Assist pipeline
 1. Go to **Settings -> Voice Assistants** and open your Assist pipeline.

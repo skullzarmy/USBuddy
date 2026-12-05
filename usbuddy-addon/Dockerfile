@@ -25,6 +25,7 @@ RUN apt-get update && apt-get install -y --no-install-recommends \
 # automatically into /homeassistant/custom_components/usbuddy when enabled.
 COPY custom_components/usbuddy /opt/usbuddy-integration/usbuddy
 
+COPY config.yaml /opt/usbuddy-addon-config.yaml
 COPY run.sh /run.sh
 RUN chmod +x /run.sh
 
