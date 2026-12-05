@@ -96,12 +96,12 @@ jobs:
                       archive: usbuddy-linux-x64.tar.gz
                       build_full: true
                       setup: native
-                    - os: ubuntu-latest
+                    - os: ubuntu-22.04-arm
                       target: aarch64-unknown-linux-gnu
                       runtime_asset: usbuddy-runtime-linux-arm64
-                      archive: ""
-                      build_full: false
-                      setup: cross
+                      archive: usbuddy-linux-arm64.tar.gz
+                      build_full: true
+                      setup: native
                     - os: windows-latest
                       target: x86_64-pc-windows-msvc
                       runtime_asset: usbuddy-runtime-windows-x64.exe
