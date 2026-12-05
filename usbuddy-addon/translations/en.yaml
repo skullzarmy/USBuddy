@@ -13,21 +13,21 @@ configuration:
   context_length:
     name: Context Window (Tokens)
     description: >-
-      Maximum LLM context window in tokens (1024 to 65536). Use 4096 on 4 GB
-      Raspberry Pi 4 / HA Green/Yellow, 8192 on 8 GB Pi 5, or 16384+ on 16 GB+
-      Mini PCs. USBuddy automatically steps this down if RAM is tight.
+      Maximum LLM context window in tokens (1024 to 65536). Home Assistant
+      Assist tool schemas use ~12k-15k tokens, so 24576 is the default on 8 GB+
+      hosts. USBuddy automatically steps this down if RAM is tight.
   kv_cache_type:
     name: KV-Cache Quantization
     description: >-
       Controls context memory footprint. "q8_0" (recommended) cuts context RAM
-      nearly in half with negligible quality loss; "q4_0" saves more on 4 GB
-      boards; "f16" uses full precision; "auto" picks q8_0 on < 8 GB hosts.
+      nearly in half with negligible quality loss; "q4_0" saves more on 8 GB
+      hosts; "f16" uses full precision; "auto" picks q8_0 on < 8 GB hosts.
   idle_timeout_secs:
     name: Idle Unload Timeout (Seconds)
     description: >-
       Unload the LLM from RAM after this many seconds of inactivity. Keep 0 to
       pin the model in RAM for instant Assist responses, or set 300 to 900 on
-      tight 4 GB machines.
+      memory-constrained hosts.
   wyoming_stt_port:
     name: Wyoming Speech-to-Text Port
     description: >-
@@ -48,10 +48,6 @@ configuration:
     name: Auto-Update USBuddy Runtime on Stick (GitHub Releases)
     description: >-
       Opt-in (off by default to stay offline-only). When enabled, checks GitHub
-      Releases on add-on startup, verifies SHA256SUMS.txt, atomically stages
-      versions/<new>/ with rollback preserved in current.json, and updates the
-      stick in place without unplugging. Falls back cleanly when offline.
-network:
-  8765/tcp: Ollama + OpenAI LLM API
-  10300/tcp: Wyoming Speech-to-Text (STT)
-  10200/tcp: Wyoming Text-to-Speech (TTS)
+      Releases on startup and periodically while running, verifies SHA256SUMS.txt,
+      atomically stages versions/<new>/ with rollback preserved in current.json,
+      and hot-restarts into the new runtime in place. Falls back cleanly offline.

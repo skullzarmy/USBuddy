@@ -5,12 +5,14 @@
 //! on Linux when available or OS temp otherwise — never to the USB drive.
 
 use std::{
+    collections::HashMap,
     fs,
     io::Write,
     net::{IpAddr, SocketAddr},
     path::{Path, PathBuf},
     process::{Command, Stdio},
-    sync::Arc,
+    sync::{Arc, Mutex, OnceLock},
+    time::UNIX_EPOCH,
 };
 
 use serde::{Deserialize, Serialize};
@@ -282,8 +284,7 @@ pub fn transcribe_wav(
                 chosen.engine.id()
             )
         })?;
-    let model_path = verify_voice_model(layout, &chosen.id)
-        .map_err(|e| format!("voice model verification failed: {e}"))?;
+    let model_path = verify_voice_model_cached(layout, &chosen.id)?;
 
     let engine_dir = voice_engine_dir(layout, &version, target, chosen.engine);
     let text = match chosen.engine {
@@ -337,6 +338,55 @@ pub fn transcribe_wav(
 }
 
 /// Synthesize text to WAV bytes using the requested (or active) TTS engine & model.
+/// Session-cached SHA256 verification for voice models so Piper / Whistle don't
+/// re-hash 60+ MB ONNX files on every single utterance.
+fn verify_voice_model_cached(layout: &DriveLayout, model_id: &str) -> Result<PathBuf, String> {
+    static CACHE: OnceLock<Mutex<HashMap<PathBuf, (u64, u64)>>> = OnceLock::new();
+    let cache = CACHE.get_or_init(|| Mutex::new(HashMap::new()));
+
+    if let Some(spec) = find_voice_model(model_id)
+        && !spec.is_tar_bz2
+    {
+        let file = layout
+            .voice_models_dir()
+            .join(spec.id)
+            .join(spec.primary_file);
+        if let Ok(meta) = fs::metadata(&file) {
+            let mtime = meta
+                .modified()
+                .ok()
+                .and_then(|t| t.duration_since(UNIX_EPOCH).ok())
+                .map(|d| d.as_secs())
+                .unwrap_or(0);
+            let fp = (meta.len(), mtime);
+            if let Ok(guard) = cache.lock()
+                && guard.get(&file) == Some(&fp)
+            {
+                return Ok(file);
+            }
+            let verified = verify_voice_model(layout, model_id)
+                .map_err(|e| format!("voice model verification failed: {e}"))?;
+            if let Ok(mut guard) = cache.lock() {
+                guard.insert(verified.clone(), fp);
+            }
+            return Ok(verified);
+        }
+    }
+    verify_voice_model(layout, model_id)
+        .map_err(|e| format!("voice model verification failed: {e}"))
+}
+
+fn find_espeak_data_dir(bin: &Path, engine_dir: &Path) -> Option<PathBuf> {
+    let mut candidates = Vec::new();
+    if let Some(parent) = bin.parent() {
+        candidates.push(parent.join("espeak-ng-data"));
+        candidates.push(parent.join("share").join("espeak-ng-data"));
+    }
+    candidates.push(engine_dir.join("espeak-ng-data"));
+    candidates.push(engine_dir.join("piper").join("espeak-ng-data"));
+    candidates.into_iter().find(|p| p.is_dir())
+}
+
 pub fn synthesize_wav(
     layout: &DriveLayout,
     requested_model: Option<&str>,
@@ -371,8 +421,7 @@ pub fn synthesize_wav(
                 chosen.engine.id()
             )
         })?;
-    let model_path = verify_voice_model(layout, &chosen.id)
-        .map_err(|e| format!("voice model verification failed: {e}"))?;
+    let model_path = verify_voice_model_cached(layout, &chosen.id)?;
 
     let tmp_out = tempfile::Builder::new()
         .prefix("usbuddy-tts-")
@@ -388,6 +437,12 @@ pub fn synthesize_wav(
         VoiceEngineKind::Piper => {
             let mut cmd = Command::new(&bin);
             apply_shared_lib_env(&mut cmd, &engine_dir);
+            if let Some(parent) = bin.parent() {
+                cmd.current_dir(parent);
+            }
+            if let Some(espeak_dir) = find_espeak_data_dir(&bin, &engine_dir) {
+                cmd.arg("--espeak_data").arg(espeak_dir);
+            }
             cmd.arg("--model")
                 .arg(&model_path)
                 .arg("--output_file")
@@ -968,15 +1023,32 @@ async fn handle_wyoming_stt_conn(layout: DriveLayout, stream: TcpStream) -> std:
                 let wav = encode_pcm_to_wav(&pcm, rate, channels, width);
                 let l = layout.clone();
                 let req_m = requested_model.clone();
-                let text = tokio::task::spawn_blocking(move || {
+                let stt_res = tokio::task::spawn_blocking(move || {
                     transcribe_wav(&l, req_m.as_deref(), &wav, &[])
-                        .map(|r| r.text)
-                        .unwrap_or_default()
                 })
                 .await
-                .unwrap_or_default();
-                write_wyoming_event(&mut write_half, "transcript", json!({ "text": text }), &[])
-                    .await?;
+                .unwrap_or_else(|e| Err(e.to_string()));
+                match stt_res {
+                    Ok(res) => {
+                        write_wyoming_event(
+                            &mut write_half,
+                            "transcript",
+                            json!({ "text": res.text }),
+                            &[],
+                        )
+                        .await?;
+                    }
+                    Err(err) => {
+                        eprintln!("USBuddy Wyoming STT error: {err}");
+                        write_wyoming_event(
+                            &mut write_half,
+                            "error",
+                            json!({ "text": err, "code": "stt_failed" }),
+                            &[],
+                        )
+                        .await?;
+                    }
+                }
                 pcm.clear();
             }
             _ => {}
@@ -1039,20 +1111,49 @@ async fn handle_wyoming_tts_conn(layout: DriveLayout, stream: TcpStream) -> std:
                 .await
                 .unwrap_or_else(|e| Err(e.to_string()));
 
-                if let Ok(wav) = wav_res
-                    && let Ok(decoded) = decode_wav(&wav)
-                {
-                    let fmt = json!({
-                        "rate": decoded.sample_rate,
-                        "width": decoded.sample_width,
-                        "channels": decoded.channels,
-                    });
-                    write_wyoming_event(&mut write_half, "audio-start", fmt.clone(), &[]).await?;
-                    for chunk in decoded.pcm.chunks(4096) {
-                        write_wyoming_event(&mut write_half, "audio-chunk", fmt.clone(), chunk)
+                match wav_res {
+                    Ok(wav) => match decode_wav(&wav) {
+                        Ok(decoded) => {
+                            let fmt = json!({
+                                "rate": decoded.sample_rate,
+                                "width": decoded.sample_width,
+                                "channels": decoded.channels,
+                            });
+                            write_wyoming_event(&mut write_half, "audio-start", fmt.clone(), &[])
+                                .await?;
+                            for chunk in decoded.pcm.chunks(4096) {
+                                write_wyoming_event(
+                                    &mut write_half,
+                                    "audio-chunk",
+                                    fmt.clone(),
+                                    chunk,
+                                )
+                                .await?;
+                            }
+                            write_wyoming_event(&mut write_half, "audio-stop", json!({}), &[])
+                                .await?;
+                        }
+                        Err(err) => {
+                            eprintln!("USBuddy Wyoming TTS decode error: {err}");
+                            write_wyoming_event(
+                                &mut write_half,
+                                "error",
+                                json!({ "text": err, "code": "tts_decode_failed" }),
+                                &[],
+                            )
                             .await?;
+                        }
+                    },
+                    Err(err) => {
+                        eprintln!("USBuddy Wyoming TTS error: {err}");
+                        write_wyoming_event(
+                            &mut write_half,
+                            "error",
+                            json!({ "text": err, "code": "tts_failed" }),
+                            &[],
+                        )
+                        .await?;
                     }
-                    write_wyoming_event(&mut write_half, "audio-stop", json!({}), &[]).await?;
                 }
             }
             _ => {}

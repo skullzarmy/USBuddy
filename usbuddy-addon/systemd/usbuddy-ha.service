@@ -1,21 +1,26 @@
-# Example systemd unit for Raspberry Pi OS / Debian / Ubuntu servers running
-# Home Assistant Container or Core.
+# Example systemd unit for Ubuntu / Debian / Linux LAN servers running USBuddy
+# out of a local folder (default: /opt/usbuddy — no USB stick required) or a
+# mounted drive.
 #
-# Install:
+# Quick install (downloads binaries, GPU-matched llama.cpp, models, and enables
+# this unit automatically):
+#   sudo bash contrib/linux-lan/install-ha-service.sh
+#
+# Manual install:
 #   sudo cp usbuddy-ha.service /etc/systemd/system/
 #   sudo systemctl daemon-reload
 #   sudo systemctl enable --now usbuddy-ha
 #
-# Adjust `/mnt/usbuddy` to wherever your USBuddy stick is mounted.
+# Adjust `/opt/usbuddy` to wherever you installed USBuddy.
 
 [Unit]
-Description=USBuddy Local AI Inference for Home Assistant
+Description=USBuddy Local AI LAN Service for Home Assistant
 After=network-online.target local-fs.target
 Wants=network-online.target
 
 [Service]
 Type=simple
-ExecStart=/bin/bash -c 'ACTIVE=$(sed -n "s/.*\"active\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" /mnt/usbuddy/current.json | head -1); ARCH=$(uname -m | sed -e s/x86_64/x64/ -e s/aarch64/arm64/); exec "/mnt/usbuddy/versions/$ACTIVE/bin/linux-$ARCH/usbuddy-runtime" serve --drive /mnt/usbuddy --bind 0.0.0.0 --port 8765 --headless --homeassistant --preload auto --idle-timeout-secs 0'
+ExecStart=/bin/bash -c 'ACTIVE=$(sed -n "s/.*\"active\"[[:space:]]*:[[:space:]]*\"\([^\"]*\)\".*/\1/p" /opt/usbuddy/current.json | head -1); ARCH=$(uname -m | sed -e s/x86_64/x64/ -e s/aarch64/arm64/); exec "/opt/usbuddy/versions/$ACTIVE/bin/linux-$ARCH/usbuddy-runtime" serve --drive /opt/usbuddy --bind 0.0.0.0 --port 8765 --headless --homeassistant --preload auto --ctx-tokens 24576 --kv-cache-type q8_0 --idle-timeout-secs 0'
 Restart=on-failure
 RestartSec=5
 

@@ -6,7 +6,7 @@ titleTemplate: Portable local AI on a USB stick
 hero:
   name: USBuddy
   text: Local AI on a USB stick.
-  tagline: Put the inference engine, model weights, voice stack, and chat UI on a single exFAT drive. Boot it on Mac, Linux, Windows, or a Raspberry Pi, then unplug without leaving a host daemon behind.
+  tagline: Put the inference engine, model weights, voice stack, and chat UI on a single exFAT drive (or run it from a local folder as a LAN AI service). Boot it on Mac, Linux, or Windows, then unplug without leaving a host daemon behind.
   image:
     src: /icon.png
     alt: USBuddy mascot

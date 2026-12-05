@@ -188,34 +188,34 @@ impl Catalog {
 
     /// Computes curated one-click "Stick Presets" from the models present in
     /// this catalog so CLI, TUI, and GUI installers all offer identical,
-    /// hardware-appropriate bundles (4 GB Pi 4 / HA, 16 GB Pocket, Mimir,
-    /// 64 GB Developer, and 64 GB Field & Unfiltered).
+    /// hardware-appropriate bundles (Home Assistant LAN / GPU, 16 GB Pocket,
+    /// Mimir, 64 GB Developer, and 64 GB Field & Unfiltered).
     pub fn stick_presets(&self) -> Vec<StickPreset> {
         let non_gated: Vec<&ModelEntry> = self.models.iter().filter(|m| m.auth.is_none()).collect();
         let find_id = |id: &str| non_gated.iter().copied().find(|m| m.id == id);
         let mut presets = Vec::new();
 
-        // 1. Raspberry Pi 4 / Home Assistant (4 GB RAM): sub-1.5 GB models + Laya System-1.
-        let mut pi_models: Vec<&ModelEntry> = Vec::new();
+        // 1. Home Assistant LAN Host (16 GB+ / GPU recommended): strong tool calling + System-1.
+        let mut ha_models: Vec<&ModelEntry> = Vec::new();
         for id in [
-            "qwen3.5-2b-q4_k_m",
-            "lfm2.5-1.2b-instruct-q4_k_m",
+            "qwen2.5-7b-instruct-q4_k_m",
+            "qwen3.5-4b-q4_k_m",
             "laya-q8_0",
         ] {
             if let Some(m) = find_id(id) {
-                pi_models.push(m);
+                ha_models.push(m);
             }
         }
-        if !pi_models.is_empty() {
-            let total = pi_models.iter().map(|m| m.size_bytes).sum();
+        if !ha_models.is_empty() {
+            let total = ha_models.iter().map(|m| m.size_bytes).sum();
             presets.push(StickPreset {
-                id: "pi4-ha-8gb".into(),
-                name: "Raspberry Pi 4 / HA (4 GB RAM)".into(),
+                id: "ha-lan-16gb".into(),
+                name: "Home Assistant LAN Host (16 GB+ / GPU)".into(),
                 description:
-                    "Fast sub-1.5 GB chat/tool models + Laya System-1 decision model sized for 4 GB Pis."
+                    "Reliable tool-calling LLM + fast fallback + Laya System-1 decision model for a Linux/GPU LAN host."
                         .into(),
-                recommended_drive_gb: 16,
-                model_ids: pi_models.iter().map(|m| m.id.clone()).collect(),
+                recommended_drive_gb: 32,
+                model_ids: ha_models.iter().map(|m| m.id.clone()).collect(),
                 total_size_bytes: total,
             });
         }
@@ -383,7 +383,7 @@ mod tests {
     }
 
     #[test]
-    fn pi4_preset_models_fit_4gb_ram_and_catalog_names_have_no_hardware_notes() {
+    fn ha_lan_preset_fits_16gb_host_and_catalog_names_have_no_hardware_notes() {
         const GIB: u64 = 1_073_741_824;
         let root = std::path::PathBuf::from(env!("CARGO_MANIFEST_DIR"))
             .join("../../fixtures/catalog/official.catalog.json");
@@ -402,16 +402,16 @@ mod tests {
             }
         }
 
-        let pi4 = MemorySnapshot {
-            total_bytes: 4 * GIB,
-            available_bytes: (2.9 * GIB as f64) as u64,
+        let lan_16gb = MemorySnapshot {
+            total_bytes: 16 * GIB,
+            available_bytes: 12 * GIB,
         };
-        let pi_preset = catalog
+        let ha_preset = catalog
             .stick_presets()
             .into_iter()
-            .find(|p| p.id == "pi4-ha-8gb")
-            .expect("pi4-ha-8gb preset should exist");
-        for id in &pi_preset.model_ids {
+            .find(|p| p.id == "ha-lan-16gb")
+            .expect("ha-lan-16gb preset should exist");
+        for id in &ha_preset.model_ids {
             let model = catalog
                 .models
                 .iter()
@@ -419,24 +419,28 @@ mod tests {
                 .unwrap_or_else(|| panic!("preset model '{id}' missing from catalog"));
             let total = model.size_bytes + model.mmproj.as_ref().map_or(0, |mp| mp.size_bytes);
             let decision = assess_fit(
-                pi4,
+                lan_16gb,
                 RamEstimateInput {
                     model_bytes: total,
-                    context_tokens: 4_096,
-                    kv_bytes_per_token: estimate_kv_bytes_per_token_from_size(total),
+                    context_tokens: 24_576,
+                    kv_bytes_per_token: estimate_kv_bytes_per_token_from_size(total) / 2,
                     runtime_overhead_bytes: 512 * 1024 * 1024,
                 },
             );
             assert_ne!(
                 decision.band,
                 FitBand::Red,
-                "pi4-ha-8gb preset model '{}' ({} bytes) must fit 4 GB Pi 4",
+                "ha-lan-16gb preset model '{}' ({} bytes) must fit 16 GB LAN host at 24k ctx",
                 model.id,
                 total
             );
         }
 
-        // Verify 4B+ models are still refused on 4 GB Pi 4.
+        // Verify 4B+ models are still refused on constrained 4 GB hosts.
+        let small_4gb = MemorySnapshot {
+            total_bytes: 4 * GIB,
+            available_bytes: (2.9 * GIB as f64) as u64,
+        };
         let four_b = catalog
             .models
             .iter()
@@ -444,7 +448,7 @@ mod tests {
             .expect("qwen3.5-4b-q4_k_m should exist");
         let total = four_b.size_bytes + four_b.mmproj.as_ref().map_or(0, |mp| mp.size_bytes);
         let decision = assess_fit(
-            pi4,
+            small_4gb,
             RamEstimateInput {
                 model_bytes: total,
                 context_tokens: 4_096,

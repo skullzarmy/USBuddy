@@ -90,9 +90,12 @@ pub fn ollama_chat_to_openai_request(body: &Value) -> Result<(Value, bool, Optio
         out["tools"] = Value::Array(tools.clone());
     }
 
-    if let Some(think) = body.get("think").and_then(Value::as_bool) {
-        out["chat_template_kwargs"] = json!({ "enable_thinking": think });
-    }
+    // Home Assistant omits `think` (or sends `null`/`false`) unless the user
+    // explicitly enables "Think before responding". Default `enable_thinking`
+    // to `false` so reasoning models (Qwen 3 / 3.5) don't burn minutes on
+    // hidden `<think>` tokens during Assist commands.
+    let enable_thinking = body.get("think").and_then(Value::as_bool).unwrap_or(false);
+    out["chat_template_kwargs"] = json!({ "enable_thinking": enable_thinking });
 
     let mut num_ctx: Option<u32> = None;
     if let Some(opts) = body.get("options").and_then(Value::as_object) {
