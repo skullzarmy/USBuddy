@@ -76,8 +76,9 @@ The add-on uses `host_network: true` and binds both IPv4 and IPv6 directly on yo
 
 ### Connect the LLM (built-in Ollama integration)
 1. Go to **Settings -> Devices & Services -> Add Integration -> Ollama**.
-2. Enter **`http://localhost:8765`** (or `http://127.0.0.1:8765`) and submit.
-3. Home Assistant automatically discovers every GGUF model on your stick.
+2. Enter **`http://localhost:8765`** (or `http://127.0.0.1:8765`) and submit. This creates the Ollama server entry.
+3. Open that **Ollama** entry under **Settings -> Devices & Services -> Ollama** and click **Add Conversation agent**.
+4. Pick one of your downloaded models from the dropdown (for example `qwen3.5-0.8b-q4_k_m (downloaded)`), enable **Control Home Assistant** (Assist) if you want device control, and submit.
 
 ### Connect local Voice (built-in Wyoming Protocol integration)
 1. Go to **Settings -> Devices & Services -> Add Integration -> Wyoming Protocol**.
@@ -85,8 +86,8 @@ The add-on uses `host_network: true` and binds both IPv4 and IPv6 directly on yo
 3. Add Wyoming Protocol a second time for TTS: Host **`localhost`** (or `127.0.0.1`), Port **`10200`** (default).
 
 ### Wire up your Assist pipeline
-1. Go to **Settings -> Voice Assistants** and open your Assist pipeline.
-2. Set **Conversation agent** to your **Ollama** entry, pick your model, and enable **Control Home Assistant** for smart-home tool calling.
+1. Go to **Settings -> Voice Assistants** and open **Home Assistant** (or click **+ Add assistant**).
+2. Set **Conversation agent** to the Ollama conversation agent you just created in step 3 above.
 3. Set **Speech-to-text** to your Wyoming STT server (`:10300`) and **Text-to-speech** to your Wyoming TTS server (`:10200`).
 
 ---
