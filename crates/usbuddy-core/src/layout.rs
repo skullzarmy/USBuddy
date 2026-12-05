@@ -488,6 +488,23 @@ impl DriveLayout {
     }
 
     pub fn discover_drop_in_models(&self) -> Result<Vec<DropInModel>> {
+        self.discover_drop_in_models_filtered(
+            &std::collections::HashSet::new(),
+            crate::gguf::read_arch_meta,
+        )
+    }
+
+    /// Discovers `.gguf` files under `models/` while skipping macOS sidecars,
+    /// `mmproj*` vision projectors, and any filenames in `skip_files`, using
+    /// `read_meta` (e.g. a cached GGUF header reader) for architecture probes.
+    pub fn discover_drop_in_models_filtered<F>(
+        &self,
+        skip_files: &std::collections::HashSet<String>,
+        mut read_meta: F,
+    ) -> Result<Vec<DropInModel>>
+    where
+        F: FnMut(&Path) -> Option<crate::gguf::ArchMeta>,
+    {
         if !self.models_dir().exists() {
             return Ok(Vec::new());
         }
@@ -506,6 +523,10 @@ impl DriveLayout {
                     .extension()
                     .is_some_and(|extension| extension.eq_ignore_ascii_case("gguf"))
             {
+                let lower = file_name.to_ascii_lowercase();
+                if lower.starts_with("mmproj") || skip_files.contains(file_name.as_ref()) {
+                    continue;
+                }
                 let display_name = entry
                     .path()
                     .file_stem()
@@ -513,7 +534,7 @@ impl DriveLayout {
                     .unwrap_or("unknown-model")
                     .replace('-', " ");
                 let size_bytes = fs::metadata(entry.path()).map(|m| m.len()).unwrap_or(0);
-                let arch_meta = crate::gguf::read_arch_meta(entry.path());
+                let arch_meta = read_meta(entry.path());
                 discovered.push(DropInModel {
                     path: entry.path().to_path_buf(),
                     display_name,
