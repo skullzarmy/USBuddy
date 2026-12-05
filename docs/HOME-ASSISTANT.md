@@ -142,12 +142,10 @@ Use these one-click shortcuts (or open **Settings → Devices & Services → Add
 - **Wyoming Protocol STT (`:10300`) & TTS (`:10200`):**
   [![Open your Home Assistant instance and start setting up a new integration.](https://my.home-assistant.io/badges/config_flow_start.svg)](https://my.home-assistant.io/redirect/config_flow_start/?domain=wyoming)
 
-1. In the **Ollama** integration dialog, enter the URL:
-   - **`http://localhost:8765`** or **`http://<addon-hostname>:8765`** (check the exact **Hostname** field on the add-on's **Info** tab; repository-installed add-ons use `<repo_hash>-usbuddy`, while manual `/addons/local/` installs use `local-usbuddy`).
-   - *(Or `http://<lan-ip>:8765` if running USBuddy on another host on your LAN.)*
-2. Click **Submit**. Home Assistant automatically discovers every model on your USBuddy stick.
-3. For voice, add **Wyoming Protocol** twice using the same hostname: once for port `10300` (STT) and once for port `10200` (TTS).
-4. Go to **Settings → Voice Assistants**, open your Assist pipeline, set **Conversation agent** to **Ollama**, pick your model, select your Wyoming STT/TTS endpoints, and check **Control Home Assistant** to enable local tool calling.
+1. In the **Ollama** integration dialog, enter **`http://localhost:8765`** (or `http://127.0.0.1:8765` on HAOS, or `http://<lan-ip>:8765` if running USBuddy on another host on your LAN) and click **Submit**. This adds the Ollama server entry.
+2. Open that **Ollama** entry under **Settings → Devices & Services → Ollama**, click **Add Conversation agent**, pick one of your downloaded models (for example `qwen3.5-0.8b-q4_k_m (downloaded)`), enable **Control Home Assistant** (Assist) for smart-home tool calling, and submit.
+3. For voice, add **Wyoming Protocol** twice using `localhost` (or `127.0.0.1`): once for port `10300` (STT) and once for port `10200` (TTS).
+4. Go to **Settings → Voice Assistants**, open **Home Assistant** (or click **+ Add assistant**), set **Conversation agent** to the Ollama agent you created in step 2, and select your Wyoming STT/TTS endpoints.
 
 ### Add-on Configuration Options
 
