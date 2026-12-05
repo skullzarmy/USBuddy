@@ -178,7 +178,7 @@ fn keep_ha_tool(name: &str, active_domains: &HashSet<String>) -> bool {
     }
 }
 
-fn short_description(desc: &str) -> String {
+fn short_description(desc: &str, max_chars: usize) -> String {
     let trimmed = desc.trim();
     if trimmed.is_empty() {
         return String::new();
@@ -188,10 +188,13 @@ fn short_description(desc: &str) -> String {
         .split_once(". ")
         .map(|(s, _)| format!("{s}."))
         .unwrap_or_else(|| first_line.to_string());
-    if first_sent.chars().count() <= 96 {
+    if first_sent.chars().count() <= max_chars {
         first_sent
     } else {
-        let mut out: String = first_sent.chars().take(93).collect();
+        let mut out: String = first_sent
+            .chars()
+            .take(max_chars.saturating_sub(3))
+            .collect();
         out.push_str("...");
         out
     }
@@ -201,6 +204,7 @@ fn compact_schema(
     node: &Value,
     prop_name: Option<&str>,
     active_domains: &HashSet<String>,
+    keep_param_desc: bool,
 ) -> Value {
     let Some(obj) = node.as_object() else {
         return node.clone();
@@ -214,7 +218,7 @@ fn compact_schema(
                 .filter(|v| v.get("type").and_then(Value::as_str) != Some("null"))
                 .collect();
             if non_null.len() == 1 {
-                return compact_schema(non_null[0], prop_name, active_domains);
+                return compact_schema(non_null[0], prop_name, active_domains, keep_param_desc);
             }
         }
     }
@@ -224,7 +228,15 @@ fn compact_schema(
         match k.as_str() {
             // Strip schema boilerplate & nested property prose that bloats prompts.
             "additionalProperties" | "$schema" | "title" | "default" | "examples" => continue,
-            "description" if prop_name.is_some() => continue,
+            "description" if prop_name.is_some() => {
+                if keep_param_desc && let Some(desc) = v.as_str() {
+                    let short = short_description(desc, 64);
+                    if !short.is_empty() {
+                        out.insert(k.clone(), Value::String(short));
+                    }
+                }
+                continue;
+            }
             "enum" => {
                 if let Some(arr) = v.as_array() {
                     let is_domain_field =
@@ -253,14 +265,19 @@ fn compact_schema(
                 if let Some(props) = v.as_object() {
                     let mut compact_props = serde_json::Map::new();
                     for (pk, pv) in props {
-                        compact_props
-                            .insert(pk.clone(), compact_schema(pv, Some(pk), active_domains));
+                        compact_props.insert(
+                            pk.clone(),
+                            compact_schema(pv, Some(pk), active_domains, keep_param_desc),
+                        );
                     }
                     out.insert(k.clone(), Value::Object(compact_props));
                 }
             }
             "items" => {
-                out.insert(k.clone(), compact_schema(v, prop_name, active_domains));
+                out.insert(
+                    k.clone(),
+                    compact_schema(v, prop_name, active_domains, keep_param_desc),
+                );
             }
             "required" => {
                 if v.as_array().is_some_and(|a| !a.is_empty()) {
@@ -276,9 +293,9 @@ fn compact_schema(
 }
 
 /// Maximum tools forwarded to local models / Needle 3 when Home Assistant
-/// dumps 20-100+ tools (intents + scripts + integrations). Keeps core tools
-/// plus the top query-matched tools so prompts stay ~1.5k-2.5k tokens instead
-/// of 8k-15k tokens.
+/// dumps 20-100+ tools (intents + MCP admin tools + scripts). Keeps a small,
+/// turn-invariant voice + history core so prompts stay ~1.5k tokens AND
+/// llama-server / Needle 3 KV caches stay hot across turns.
 const MAX_LOCAL_HA_TOOLS: usize = 12;
 
 fn is_core_ha_tool(name: &str) -> bool {
@@ -291,6 +308,139 @@ fn is_core_ha_tool(name: &str) -> bool {
             | "HassTurnOff"
             | "HassToggle"
             | "HassNevermind"
+            | "GetDateTime"
+    )
+}
+
+/// Returns `true` for Home Assistant admin/authoring/config MCP tools
+/// (blueprints, automations, labels, dashboards, backups, script/scene config)
+/// that clutter voice-assistant prompts and bust KV caches unless the user
+/// explicitly asks about them.
+fn is_ha_admin_tool(name: &str) -> bool {
+    let (ns, base) = match name.split_once("__") {
+        Some((a, b)) => (Some(a), b),
+        None => (None, name),
+    };
+    const ADMIN_NAMESPACES: &[&str] = &[
+        "addon",
+        "addons",
+        "area_registry",
+        "automation",
+        "automations",
+        "backup",
+        "backups",
+        "blueprint",
+        "blueprints",
+        "config",
+        "dashboard",
+        "dashboards",
+        "device_registry",
+        "entity_registry",
+        "esphome",
+        "hacs",
+        "helper",
+        "helpers",
+        "integration",
+        "integrations",
+        "label",
+        "labels",
+        "lovelace",
+        "recorder",
+        "registry",
+        "supervisor",
+        "system",
+        "update",
+        "yaml",
+        "zone",
+    ];
+    if let Some(ns) = ns {
+        if ADMIN_NAMESPACES.contains(&ns) {
+            return true;
+        }
+        if matches!(ns, "scene" | "script")
+            && (base.starts_with("list_")
+                || base.starts_with("get_config")
+                || base.starts_with("create_")
+                || base.starts_with("update_")
+                || base.starts_with("delete_")
+                || base.starts_with("remove_"))
+        {
+            return true;
+        }
+    }
+    !base.starts_with("Hass")
+        && (base.starts_with("create_")
+            || base.starts_with("delete_")
+            || base.starts_with("update_")
+            || base.starts_with("remove_")
+            || base.ends_with("_config")
+            || base.contains("blueprint"))
+}
+
+fn query_requests_admin_tools(query_tokens: &HashSet<String>) -> bool {
+    const ADMIN_KEYWORDS: &[&str] = &[
+        "addon",
+        "addons",
+        "automation",
+        "automations",
+        "backup",
+        "backups",
+        "blueprint",
+        "blueprints",
+        "config",
+        "configure",
+        "create",
+        "dashboard",
+        "dashboards",
+        "delete",
+        "edit",
+        "esphome",
+        "hacs",
+        "helper",
+        "helpers",
+        "integration",
+        "integrations",
+        "label",
+        "labels",
+        "lovelace",
+        "modify",
+        "registry",
+        "remove",
+        "script",
+        "scripts",
+        "supervisor",
+        "update",
+        "yaml",
+    ];
+    ADMIN_KEYWORDS.iter().any(|k| query_tokens.contains(*k))
+}
+
+/// Voice-assistant tools kept in a stable, turn-invariant prefix order so
+/// `llama-server`'s LCP KV cache and Needle 3's `cactus_init` prefix stay hot
+/// across consecutive turns (avoiding 100s+ cold prompt re-evaluations).
+fn is_stable_ha_voice_tool(name: &str) -> bool {
+    if is_core_ha_tool(name) {
+        return true;
+    }
+    let (ns, base) = match name.split_once("__") {
+        Some((a, b)) => (Some(a), b),
+        None => (None, name),
+    };
+    if base.starts_with("Hass") {
+        return true;
+    }
+    if ns == Some("history") {
+        return true;
+    }
+    matches!(
+        base,
+        "get_history"
+            | "search_statistics"
+            | "get_statistics"
+            | "search_entities"
+            | "get_entity"
+            | "get_state"
+            | "get_states"
     )
 }
 
@@ -587,23 +737,33 @@ pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionSt
         return None;
     }
 
+    let query_tokens = expand_ha_query_tokens(&last_user_text);
+    let allow_admin = query_requests_admin_tools(&query_tokens);
+
     let mut compacted = Vec::with_capacity(tools.len());
     for tool in tools {
         let func = tool.get("function").unwrap_or(tool);
         let Some(name) = func.get("name").and_then(Value::as_str) else {
             continue;
         };
-        if looks_like_ha && !history_tools.contains(name) && !keep_ha_tool(name, &active_domains) {
-            continue;
+        if looks_like_ha && !history_tools.contains(name) {
+            if !keep_ha_tool(name, &active_domains) {
+                continue;
+            }
+            if !allow_admin && is_ha_admin_tool(name) {
+                continue;
+            }
         }
+        let base = name.rsplit_once("__").map(|(_, b)| b).unwrap_or(name);
+        let is_builtin_hass = base.starts_with("Hass") || base == "GetLiveContext";
         let desc = func
             .get("description")
             .and_then(Value::as_str)
-            .map(short_description)
+            .map(|d| short_description(d, if is_builtin_hass { 96 } else { 160 }))
             .unwrap_or_default();
         let params = func
             .get("parameters")
-            .map(|p| compact_schema(p, None, &active_domains))
+            .map(|p| compact_schema(p, None, &active_domains, !is_builtin_hass))
             .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
 
         let mut f_obj = serde_json::Map::new();
@@ -618,13 +778,16 @@ pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionSt
         }));
     }
 
-    // When HA still sends > MAX_LOCAL_HA_TOOLS (e.g. 69 intents/scripts),
-    // select core tools + history tools + top query-relevant tools so local
-    // models and Needle 3 stay well inside fast prompt budgets.
-    if compacted.len() > MAX_LOCAL_HA_TOOLS {
-        let query_tokens = expand_ha_query_tokens(&last_user_text);
-        let mut must_keep: Vec<usize> = Vec::new();
-        let mut scored_rest: Vec<(usize, u32)> = Vec::new();
+    // For HA Assist payloads with > MAX_LOCAL_HA_TOOLS (or mixed voice + custom
+    // tools), put the turn-invariant voice/history core FIRST in deterministic
+    // order so llama-server's LCP KV cache and Needle 3's `cactus_init` prefix
+    // stay hot across consecutive turns, and only append extra tools that were
+    // either called earlier or explicitly matched the user's query (score > 0).
+    if looks_like_ha && (before_count > MAX_LOCAL_HA_TOOLS || compacted.len() > MAX_LOCAL_HA_TOOLS)
+    {
+        let mut stable_core: Vec<usize> = Vec::new();
+        let mut history_extra: Vec<usize> = Vec::new();
+        let mut scored_extra: Vec<(usize, u32)> = Vec::new();
 
         for (idx, tool) in compacted.iter().enumerate() {
             let name = tool
@@ -632,27 +795,78 @@ pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionSt
                 .and_then(|f| f.get("name"))
                 .and_then(Value::as_str)
                 .unwrap_or("");
-            if is_core_ha_tool(name) || history_tools.contains(name) {
-                must_keep.push(idx);
+            if is_stable_ha_voice_tool(name) {
+                stable_core.push(idx);
+            } else if history_tools.contains(name) {
+                history_extra.push(idx);
             } else {
                 let s = score_tool_for_query(tool, &query_tokens);
-                scored_rest.push((idx, s));
+                if s > 0 {
+                    scored_extra.push((idx, s));
+                }
             }
         }
-        scored_rest.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
 
-        let remaining_slots = MAX_LOCAL_HA_TOOLS.saturating_sub(must_keep.len());
-        let mut chosen_indices: Vec<usize> = must_keep;
-        for (idx, _) in scored_rest.into_iter().take(remaining_slots) {
-            chosen_indices.push(idx);
+        // If the stable voice core itself exceeds MAX_LOCAL_HA_TOOLS (e.g. a
+        // home with every HA domain exposed), keep core tools first plus the
+        // earliest/highest-scoring stable tools up to MAX_LOCAL_HA_TOOLS.
+        if stable_core.len() > MAX_LOCAL_HA_TOOLS {
+            let mut must: Vec<usize> = Vec::new();
+            let mut rest: Vec<(usize, u32)> = Vec::new();
+            for idx in stable_core {
+                let name = compacted[idx]
+                    .get("function")
+                    .and_then(|f| f.get("name"))
+                    .and_then(Value::as_str)
+                    .unwrap_or("");
+                if is_core_ha_tool(name) || history_tools.contains(name) {
+                    must.push(idx);
+                } else {
+                    rest.push((idx, score_tool_for_query(&compacted[idx], &query_tokens)));
+                }
+            }
+            rest.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+            let slots = MAX_LOCAL_HA_TOOLS.saturating_sub(must.len());
+            must.extend(rest.into_iter().take(slots).map(|(i, _)| i));
+            must.sort_unstable();
+            stable_core = must;
         }
-        // Keep original deterministic order for KV-cache stability across turns.
-        chosen_indices.sort_unstable();
-        chosen_indices.dedup();
+
+        scored_extra.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        // Stable voice/history core stays FIRST in exact original order for
+        // maximum KV-cache LCP hit across turns; history & query-matched extras
+        // are appended AFTER the stable prefix.
+        let mut chosen_indices: Vec<usize> = stable_core;
+        for idx in history_extra {
+            if !chosen_indices.contains(&idx) {
+                chosen_indices.push(idx);
+            }
+        }
+        let remaining_slots = MAX_LOCAL_HA_TOOLS.saturating_sub(chosen_indices.len());
+        for (idx, _) in scored_extra.into_iter().take(remaining_slots) {
+            if !chosen_indices.contains(&idx) {
+                chosen_indices.push(idx);
+            }
+        }
         compacted = chosen_indices
             .into_iter()
             .map(|i| compacted[i].clone())
             .collect();
+    } else if compacted.len() > MAX_LOCAL_HA_TOOLS {
+        let mut scored: Vec<(usize, u32)> = compacted
+            .iter()
+            .enumerate()
+            .map(|(idx, t)| (idx, score_tool_for_query(t, &query_tokens)))
+            .collect();
+        scored.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+        let mut chosen: Vec<usize> = scored
+            .into_iter()
+            .take(MAX_LOCAL_HA_TOOLS)
+            .map(|(i, _)| i)
+            .collect();
+        chosen.sort_unstable();
+        compacted = chosen.into_iter().map(|i| compacted[i].clone()).collect();
     }
 
     let kept_names: Vec<String> = compacted
@@ -1413,10 +1627,12 @@ mod tests {
 
         let stats = compact_ha_request_tools(&mut req).expect("must compact 70-tool HA payload");
         assert_eq!(stats.before_count, 70);
-        assert_eq!(stats.after_count, MAX_LOCAL_HA_TOOLS);
+        // Stable voice core (5 core + light__HassLightSet) + 1 history tool = 7;
+        // zero unrelated `score == 0` scripts should be padded in.
+        assert_eq!(stats.after_count, 7);
         assert!(
-            stats.after_bytes < 4_000,
-            "12 compacted tools should fit well under 4 KB, got {} bytes",
+            stats.after_bytes < 2_500,
+            "7 compacted tools should fit well under 2.5 KB, got {} bytes",
             stats.after_bytes
         );
         assert!(
@@ -1435,5 +1651,82 @@ mod tests {
                 .kept_names
                 .contains(&"script__custom_history_action".to_string())
         );
+    }
+
+    #[test]
+    fn ha_voice_tools_stay_kv_cache_stable_across_turns_and_drop_admin_clutter() {
+        let catalog_tools = json!([
+            { "type": "function", "function": { "name": "automation__list_automations", "description": "List all automations.", "parameters": { "type": "object", "properties": {} } } },
+            { "type": "function", "function": { "name": "blueprint__list_blueprints", "description": "List blueprints.", "parameters": { "type": "object", "properties": {} } } },
+            { "type": "function", "function": { "name": "config__create_label", "description": "Create a registry label.", "parameters": { "type": "object", "properties": {} } } },
+            { "type": "function", "function": { "name": "scene__get_config", "description": "Get scene YAML config.", "parameters": { "type": "object", "properties": {} } } },
+            { "type": "function", "function": { "name": "script__list_scripts", "description": "List scripts.", "parameters": { "type": "object", "properties": {} } } },
+            { "type": "function", "function": { "name": "history__get_history", "description": "Fetch entity state history over a time window.", "parameters": { "type": "object", "properties": { "entity_id": { "type": "string", "description": "Entity ID like light.bedroom_lamp_1" }, "hours": { "type": "integer", "description": "Hours of history to return" } } } } },
+            { "type": "function", "function": { "name": "history__search_statistics", "description": "Query recorder long-term statistics.", "parameters": { "type": "object", "properties": {} } } },
+            { "type": "function", "function": { "name": "homeassistant__GetLiveContext", "description": "Live entity state.", "parameters": { "type": "object", "properties": {} } } },
+            { "type": "function", "function": { "name": "intent__HassTurnOn", "description": "Turn on.", "parameters": { "type": "object", "properties": { "name": { "type": "string", "description": "Verbose Hass param desc" } } } } },
+            { "type": "function", "function": { "name": "intent__HassTurnOff", "description": "Turn off.", "parameters": { "type": "object", "properties": {} } } },
+            { "type": "function", "function": { "name": "light__HassLightSet", "description": "Set brightness.", "parameters": { "type": "object", "properties": {} } } },
+            { "type": "function", "function": { "name": "vacuum__start", "description": "Start vacuum.", "parameters": { "type": "object", "properties": {} } } },
+            { "type": "function", "function": { "name": "config__update_label_settings", "description": "Update label.", "parameters": { "type": "object", "properties": {} } } }
+        ]);
+
+        let sys = "Exposed entities:\n- names: Bedroom Lamp 1\n  domain: light\n  areas: Bedroom\n";
+        let mut turn1 = json!({
+            "model": "qwen3.5-4b-q4_k_m",
+            "messages": [
+                { "role": "system", "content": sys },
+                { "role": "user", "content": "how many lights are on in the bedroom" }
+            ],
+            "tools": catalog_tools.clone()
+        });
+        let mut turn2 = json!({
+            "model": "qwen3.5-4b-q4_k_m",
+            "messages": [
+                { "role": "system", "content": sys },
+                { "role": "user", "content": "how long have the lamps been on?" }
+            ],
+            "tools": catalog_tools.clone()
+        });
+        let s1 = compact_ha_request_tools(&mut turn1).unwrap();
+        let s2 = compact_ha_request_tools(&mut turn2).unwrap();
+
+        // Identical tool list & order across both turns -> 100% KV cache LCP hit!
+        assert_eq!(s1.kept_names, s2.kept_names);
+        assert_eq!(
+            s1.kept_names,
+            vec![
+                "history__get_history",
+                "history__search_statistics",
+                "homeassistant__GetLiveContext",
+                "intent__HassTurnOn",
+                "intent__HassTurnOff",
+                "light__HassLightSet",
+            ]
+        );
+        // Non-Hass query tools keep concise parameter hints so Qwen knows how to call them.
+        assert_eq!(
+            turn1["tools"][0]["function"]["parameters"]["properties"]["entity_id"]["description"],
+            "Entity ID like light.bedroom_lamp_1"
+        );
+        // Built-in Hass tools still strip parameter descriptions.
+        assert!(
+            turn1["tools"][3]["function"]["parameters"]["properties"]["name"]
+                .get("description")
+                .is_none()
+        );
+
+        // Admin queries explicitly opt into admin tools APPENDED AFTER the stable core.
+        let mut admin_turn = json!({
+            "model": "qwen3.5-4b-q4_k_m",
+            "messages": [
+                { "role": "system", "content": sys },
+                { "role": "user", "content": "list my automations" }
+            ],
+            "tools": catalog_tools
+        });
+        let s_admin = compact_ha_request_tools(&mut admin_turn).unwrap();
+        assert_eq!(&s_admin.kept_names[..6], s1.kept_names.as_slice());
+        assert_eq!(s_admin.kept_names[6], "automation__list_automations");
     }
 }

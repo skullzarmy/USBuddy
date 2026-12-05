@@ -1386,7 +1386,11 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
     for arg in params.kv_cache_type.llama_server_args() {
         cmd.arg(arg);
     }
-    if let Some(mm) = &mmproj_path {
+    // Home Assistant Assist is voice/text-only; skip loading multi-hundred-MB
+    // vision projectors (`mmproj-*.gguf`) so 8 GB LAN hosts save RAM & startup time.
+    if !state.ha_override
+        && let Some(mm) = &mmproj_path
+    {
         cmd.arg("--mmproj").arg(mm);
     }
     if let Some(draft) = &draft_path {
