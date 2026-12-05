@@ -2836,11 +2836,13 @@ async fn ollama_inference(
 
     if !is_generate && let Some(stats) = ollama::compact_ha_request_tools(&mut req_json) {
         eprintln!(
-            "USBuddy HA: compacted tools {} -> {} ({:.1} KB -> {:.1} KB)",
+            "USBuddy HA: prompt sys={:.1} KB, tools {} -> {} ({:.1} KB -> {:.1} KB, {} active domains)",
+            stats.system_bytes as f64 / 1024.0,
             stats.before_count,
             stats.after_count,
             stats.before_bytes as f64 / 1024.0,
             stats.after_bytes as f64 / 1024.0,
+            stats.active_domain_count,
         );
     }
 

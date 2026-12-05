@@ -15,12 +15,14 @@ use std::collections::HashSet;
 use serde_json::{Value, json};
 
 /// Result of compacting Home Assistant's verbose Assist tool schemas.
-#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+#[derive(Debug, Clone, PartialEq, Eq)]
 pub struct ToolCompactionStats {
     pub before_count: usize,
     pub after_count: usize,
     pub before_bytes: usize,
     pub after_bytes: usize,
+    pub system_bytes: usize,
+    pub active_domain_count: usize,
 }
 
 const KNOWN_HA_DOMAINS: &[&str] = &[
@@ -101,40 +103,74 @@ fn extract_ha_domains_from_system(system_prompt: &str) -> HashSet<String> {
     domains
 }
 
+const PRUNABLE_DEVICE_NAMESPACES: &[&str] = &[
+    "alarm_control_panel",
+    "assist_satellite",
+    "calendar",
+    "camera",
+    "climate",
+    "cover",
+    "fan",
+    "humidifier",
+    "lawn_mower",
+    "light",
+    "lock",
+    "media_player",
+    "remote",
+    "shopping_list",
+    "siren",
+    "todo",
+    "vacuum",
+    "valve",
+    "water_heater",
+    "weather",
+];
+
 /// Returns `true` if a Home Assistant tool should be kept given the exposed
-/// domains present in the system prompt. Universal/core tools and non-`Hass*`
-/// user tools are always kept.
+/// domains present in the system prompt. Supports both legacy (`HassTurnOn`,
+/// `HassLightSet`) and HA 2026+ namespaced tool names (`intent__HassTurnOn`,
+/// `homeassistant__GetLiveContext`, `light__HassLightSet`, `vacuum__*`).
 fn keep_ha_tool(name: &str, active_domains: &HashSet<String>) -> bool {
     if active_domains.is_empty() {
         return true;
     }
     let has = |d: &str| active_domains.contains(d);
-    if name.starts_with("HassLight") {
+    let (ns, base) = match name.split_once("__") {
+        Some((a, b)) => (Some(a), b),
+        None => (None, name),
+    };
+    if let Some(domain_ns) = ns
+        && PRUNABLE_DEVICE_NAMESPACES.contains(&domain_ns)
+        && !has(domain_ns)
+    {
+        return false;
+    }
+    if base.starts_with("HassLight") {
         has("light")
-    } else if name.starts_with("HassClimate") {
+    } else if base.starts_with("HassClimate") {
         has("climate")
-    } else if name.starts_with("HassFan") {
+    } else if base.starts_with("HassFan") {
         has("fan")
-    } else if name.starts_with("HassCover") {
+    } else if base.starts_with("HassCover") {
         has("cover")
-    } else if name.starts_with("HassValve") {
+    } else if base.starts_with("HassValve") {
         has("valve")
-    } else if name == "HassSetPosition" {
+    } else if base == "HassSetPosition" || base == "HassStopMoving" {
         has("cover") || has("valve")
-    } else if name.starts_with("HassLock") {
+    } else if base.starts_with("HassLock") {
         has("lock")
-    } else if name.starts_with("HassMedia")
-        || name == "HassSetVolume"
-        || name == "HassSetVolumeRelative"
+    } else if base.starts_with("HassMedia")
+        || base == "HassSetVolume"
+        || base == "HassSetVolumeRelative"
     {
         has("media_player")
-    } else if name.starts_with("HassVacuum") {
+    } else if base.starts_with("HassVacuum") {
         has("vacuum")
-    } else if name.starts_with("HassLawnMower") {
+    } else if base.starts_with("HassLawnMower") {
         has("lawn_mower")
-    } else if name.starts_with("HassList") || name.starts_with("HassShoppingList") {
+    } else if base.starts_with("HassList") || base.starts_with("HassShoppingList") {
         has("todo") || has("shopping_list")
-    } else if name == "HassBroadcast" {
+    } else if base == "HassBroadcast" {
         has("assist_satellite")
     } else {
         true
@@ -239,28 +275,12 @@ fn compact_schema(
 }
 
 /// Prunes unused domain-specific Home Assistant Assist tools and strips verbose
-/// JSON-Schema boilerplate in place. Home Assistant's default Assist API sends
-/// ~14k-15k tokens of tool JSON (repeating a 50-domain enum across ~35 tools);
-/// compacting it cuts prompt size ~6-10x so Needle 3 fits inside its 8k window
-/// and local CPUs/GPUs respond in seconds instead of timing out.
-///
-/// No-op for non-Home-Assistant requests (only activates when at least one tool
-/// is named `Hass*` or `GetLiveContext`).
+/// JSON-Schema boilerplate in place. Handles both legacy (`Hass*`) and HA 2026+
+/// namespaced tools (`homeassistant__GetLiveContext`, `intent__HassTurnOn`,
+/// `light__HassLightSet`, etc.) as well as any oversized Ollama tool payload.
 pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionStats> {
     let tools = req_json.get("tools")?.as_array()?;
     if tools.is_empty() {
-        return None;
-    }
-    let looks_like_ha = tools.iter().any(|t| {
-        let name = t
-            .get("function")
-            .unwrap_or(t)
-            .get("name")
-            .and_then(Value::as_str)
-            .unwrap_or("");
-        name.starts_with("Hass") || name == "GetLiveContext"
-    });
-    if !looks_like_ha {
         return None;
     }
 
@@ -275,10 +295,30 @@ pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionSt
                 .join("\n")
         })
         .unwrap_or_default();
+    let system_bytes = system_prompt.len();
     let active_domains = extract_ha_domains_from_system(&system_prompt);
 
     let before_count = tools.len();
     let before_bytes = serde_json::to_string(tools).map(|s| s.len()).unwrap_or(0);
+
+    let looks_like_ha = tools.iter().any(|t| {
+        let name = t
+            .get("function")
+            .unwrap_or(t)
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        let base = name.rsplit_once("__").map(|(_, b)| b).unwrap_or(name);
+        base.starts_with("Hass")
+            || base == "GetLiveContext"
+            || name.starts_with("homeassistant__")
+            || name.starts_with("intent__")
+    });
+    // Compact HA Assist tool payloads always; also compact any other huge
+    // (> 4 KB) Ollama tool payload so local models don't choke on schema prose.
+    if !looks_like_ha && before_bytes <= 4_096 {
+        return None;
+    }
 
     let mut compacted = Vec::with_capacity(tools.len());
     for tool in tools {
@@ -286,7 +326,7 @@ pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionSt
         let Some(name) = func.get("name").and_then(Value::as_str) else {
             continue;
         };
-        if !keep_ha_tool(name, &active_domains) {
+        if looks_like_ha && !keep_ha_tool(name, &active_domains) {
             continue;
         }
         let desc = func
@@ -322,6 +362,8 @@ pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionSt
         after_count,
         before_bytes,
         after_bytes,
+        system_bytes,
+        active_domain_count: active_domains.len(),
     })
 }
 
@@ -912,11 +954,46 @@ mod tests {
                 .is_none()
         );
 
-        // Non-HA requests are untouched.
+        // Non-HA small requests are untouched.
         let mut non_ha = json!({
             "messages": [{ "role": "user", "content": "hi" }],
             "tools": [{ "type": "function", "function": { "name": "search_web", "parameters": {} } }]
         });
         assert!(compact_ha_request_tools(&mut non_ha).is_none());
+
+        // HA 2026+ namespaced tools (`homeassistant__GetLiveContext`, `intent__HassTurnOn`,
+        // `light__HassLightSet`, `vacuum__start`) must also be detected and pruned.
+        let mut ha_2026 = json!({
+            "model": "qwen3.5-4b-q4_k_m",
+            "messages": [
+                { "role": "system", "content": "Static Context:\n- names: Living Room\n  domain: light\n" },
+                { "role": "user", "content": "how many lights are on?" }
+            ],
+            "tools": [
+                { "type": "function", "function": { "name": "homeassistant__GetLiveContext", "description": "Get live state.", "parameters": { "type": "object", "properties": {} } } },
+                { "type": "function", "function": { "name": "intent__HassTurnOn", "description": "Turn on.", "parameters": { "type": "object", "properties": {} } } },
+                { "type": "function", "function": { "name": "light__HassLightSet", "description": "Set light.", "parameters": { "type": "object", "properties": {} } } },
+                { "type": "function", "function": { "name": "vacuum__start", "description": "Start vacuum.", "parameters": { "type": "object", "properties": {} } } },
+                { "type": "function", "function": { "name": "media_player__HassMediaPause", "description": "Pause media.", "parameters": { "type": "object", "properties": {} } } }
+            ]
+        });
+        let s26 =
+            compact_ha_request_tools(&mut ha_2026).expect("must compact HA 2026 namespaced tools");
+        assert_eq!(s26.before_count, 5);
+        assert_eq!(s26.after_count, 3, "vacuum and media_player must be pruned");
+        let kept_names: Vec<&str> = ha_2026["tools"]
+            .as_array()
+            .unwrap()
+            .iter()
+            .map(|t| t["function"]["name"].as_str().unwrap())
+            .collect();
+        assert_eq!(
+            kept_names,
+            vec![
+                "homeassistant__GetLiveContext",
+                "intent__HassTurnOn",
+                "light__HassLightSet"
+            ]
+        );
     }
 }
