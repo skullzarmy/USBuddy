@@ -90,6 +90,10 @@ pub fn ollama_chat_to_openai_request(body: &Value) -> Result<(Value, bool, Optio
         out["tools"] = Value::Array(tools.clone());
     }
 
+    if let Some(think) = body.get("think").and_then(Value::as_bool) {
+        out["chat_template_kwargs"] = json!({ "enable_thinking": think });
+    }
+
     let mut num_ctx: Option<u32> = None;
     if let Some(opts) = body.get("options").and_then(Value::as_object) {
         if let Some(temp) = opts.get("temperature") {
@@ -272,6 +276,23 @@ impl OllamaNdjsonTranslator {
             return;
         };
 
+        if !self.is_generate
+            && let Some(thinking) = delta
+                .get("reasoning_content")
+                .and_then(Value::as_str)
+                .filter(|t| !t.is_empty())
+        {
+            self.eval_count += 1;
+            let frame = json!({
+                "model": self.model_id,
+                "created_at": "2026-01-01T00:00:00Z",
+                "message": { "role": "assistant", "content": "", "thinking": thinking },
+                "done": false,
+            });
+            out.push_str(&frame.to_string());
+            out.push('\n');
+        }
+
         if let Some(text) = delta.get("content").and_then(Value::as_str)
             && !text.is_empty()
         {
@@ -447,6 +468,30 @@ mod tests {
             lines[1]["message"]["tool_calls"][0]["function"]["arguments"]["name"],
             "lamp"
         );
+        assert_eq!(lines[2]["done"], true);
+    }
+
+    #[test]
+    fn maps_think_flag_and_streams_reasoning_content() {
+        let req = json!({
+            "model": "qwen3.5-0.8b-q4_k_m",
+            "think": false,
+            "messages": [{ "role": "user", "content": "Hi" }]
+        });
+        let (oai, stream, _) = ollama_chat_to_openai_request(&req).unwrap();
+        assert!(stream);
+        assert_eq!(oai["chat_template_kwargs"]["enable_thinking"], false);
+
+        let mut tr = OllamaNdjsonTranslator::new("qwen3.5-0.8b-q4_k_m", false);
+        let sse = b"data: {\"choices\":[{\"delta\":{\"reasoning_content\":\"plan\"}}]}\n\ndata: {\"choices\":[{\"delta\":{\"content\":\"Done.\"}}]}\n\ndata: [DONE]\n\n";
+        let lines: Vec<Value> = tr
+            .push_bytes(sse)
+            .lines()
+            .map(|l| serde_json::from_str(l).unwrap())
+            .collect();
+        assert_eq!(lines.len(), 3);
+        assert_eq!(lines[0]["message"]["thinking"], "plan");
+        assert_eq!(lines[1]["message"]["content"], "Done.");
         assert_eq!(lines[2]["done"], true);
     }
 }

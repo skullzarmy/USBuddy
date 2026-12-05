@@ -17,7 +17,7 @@
 //! <https://github.com/ggml-org/ggml/blob/master/docs/gguf.md>
 
 use std::fs::File;
-use std::io::{BufReader, Read, Seek, SeekFrom};
+use std::io::{BufRead, BufReader, Seek, SeekFrom};
 use std::path::Path;
 
 use serde::{Deserialize, Serialize};
@@ -144,12 +144,12 @@ impl ValueType {
     }
 }
 
-struct StreamCursor<'a, R: Read + Seek> {
+struct StreamCursor<'a, R: BufRead + Seek> {
     reader: &'a mut R,
     pos: u64,
 }
 
-impl<'a, R: Read + Seek> StreamCursor<'a, R> {
+impl<'a, R: BufRead + Seek> StreamCursor<'a, R> {
     fn read_exact_checked(&mut self, buf: &mut [u8]) -> Option<()> {
         let next = self.pos.checked_add(buf.len() as u64)?;
         if next > MAX_HEADER_BYTES {
@@ -165,9 +165,33 @@ impl<'a, R: Read + Seek> StreamCursor<'a, R> {
         if next > MAX_HEADER_BYTES {
             return None;
         }
-        self.reader
-            .seek(SeekFrom::Current(i64::try_from(n).ok()?))
-            .ok()?;
+        // Fast path: advance within BufReader's in-memory buffer without
+        // flushing it or issuing a kernel lseek/read syscall on every token
+        // string in a 250k-entry tokenizer array.
+        let mut remaining = n;
+        while remaining > 0 {
+            let buf_len = {
+                let buf = self.reader.fill_buf().ok()?;
+                if buf.is_empty() {
+                    return None;
+                }
+                buf.len() as u64
+            };
+            if remaining <= buf_len {
+                self.reader.consume(remaining as usize);
+                self.pos = next;
+                return Some(());
+            }
+            if remaining > 64 * 1024 {
+                self.reader
+                    .seek(SeekFrom::Current(i64::try_from(remaining).ok()?))
+                    .ok()?;
+                self.pos = next;
+                return Some(());
+            }
+            self.reader.consume(buf_len as usize);
+            remaining -= buf_len;
+        }
         self.pos = next;
         Some(())
     }
@@ -307,7 +331,7 @@ fn parse(buf: &[u8]) -> Option<ArchMeta> {
     parse_reader(&mut cur)
 }
 
-fn parse_reader<R: Read + Seek>(reader: &mut R) -> Option<ArchMeta> {
+fn parse_reader<R: BufRead + Seek>(reader: &mut R) -> Option<ArchMeta> {
     let mut cur = StreamCursor { reader, pos: 0 };
     let mut magic = [0u8; 4];
     cur.read_exact_checked(&mut magic)?;
@@ -331,6 +355,20 @@ fn parse_reader<R: Read + Seek>(reader: &mut R) -> Option<ArchMeta> {
     for _ in 0..kv_count {
         let key = cur.read_string()?;
         let vt = ValueType::from_u32(cur.read_u32()?)?;
+
+        // All architecture metadata precedes `tokenizer.*` in standard GGUF
+        // files. Stop immediately once we reach tokenizer arrays if we already
+        // have every required field — turns parsing 250k-vocab GGUFs over USB
+        // from multi-second I/O into <1 ms!
+        if key.starts_with("tokenizer.")
+            && architecture.is_some()
+            && block_count.is_some()
+            && head_count.is_some()
+            && embedding_length.is_some()
+            && context_length.is_some()
+        {
+            break;
+        }
 
         // Ignore vision/audio projector nested keys (`clip.*`) so multimodal
         // keys never clobber the main LLM architecture metadata.
@@ -549,6 +587,46 @@ mod tests {
         let meta = parse(&b).expect("must parse past 5 MiB tokenizer table");
         assert_eq!(meta.architecture, "qwen35");
         assert_eq!(meta.kv_bytes_per_token_f16(), 2 * 24 * 2 * 128 * 2);
+    }
+
+    #[test]
+    fn skips_250k_vocab_fast_without_thrashing_bufreader() {
+        let mut b = Vec::new();
+        b.extend_from_slice(GGUF_MAGIC);
+        b.extend_from_slice(&3u32.to_le_bytes());
+        b.extend_from_slice(&0u64.to_le_bytes());
+        b.extend_from_slice(&7u64.to_le_bytes());
+
+        // 250,000 short tokenizer strings BEFORE arch keys (worst case: cannot early-break).
+        put_str(&mut b, "tokenizer.ggml.tokens");
+        b.extend_from_slice(&9u32.to_le_bytes());
+        b.extend_from_slice(&8u32.to_le_bytes());
+        b.extend_from_slice(&250_000u64.to_le_bytes());
+        for _ in 0..250_000 {
+            put_str(&mut b, "tok");
+        }
+
+        put_str(&mut b, "general.architecture");
+        b.extend_from_slice(&8u32.to_le_bytes());
+        put_str(&mut b, "qwen35");
+        put_u32_kv(&mut b, "qwen35.block_count", 24);
+        put_u32_kv(&mut b, "qwen35.attention.head_count", 8);
+        put_u32_kv(&mut b, "qwen35.attention.head_count_kv", 2);
+        put_u32_kv(&mut b, "qwen35.embedding_length", 1024);
+        put_u32_kv(&mut b, "qwen35.context_length", 262_144);
+
+        let dir = tempfile::tempdir().unwrap();
+        let file_path = dir.path().join("vocab250k.gguf");
+        std::fs::write(&file_path, &b).unwrap();
+
+        let started = std::time::Instant::now();
+        let meta = read_arch_meta(&file_path).expect("must parse 250k vocab GGUF");
+        assert_eq!(meta.architecture, "qwen35");
+        assert!(
+            started.elapsed().as_millis() < 500,
+            "250k vocab parse took {:?} (expected <500ms)",
+            started.elapsed()
+        );
     }
 
     #[test]

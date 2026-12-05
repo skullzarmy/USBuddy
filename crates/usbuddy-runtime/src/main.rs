@@ -255,6 +255,9 @@ struct RuntimeState {
     /// SHA256-verified against `catalog.json` during this runtime process,
     /// avoiding a 30-second 5 GB USB re-hash on idle wake or context reload.
     verified_hashes: Arc<Mutex<HashMap<PathBuf, (u64, u64)>>>,
+    /// In-RAM cache of parsed GGUF architecture headers so `/api/tags`,
+    /// `/api/show`, and `/api/status` respond in <1 ms without re-reading USB.
+    arch_meta_cache: Arc<Mutex<HashMap<PathBuf, Option<ArchMeta>>>>,
     /// True when `--homeassistant` was passed on the CLI, enabling the
     /// Ollama-compatible Home Assistant routes for this session without
     /// mutating `runtime-prefs.toml` on disk.
@@ -564,6 +567,7 @@ async fn serve_http(
         // `--homeassistant` or `ha_enabled = true` in runtime-prefs.toml).
         .route("/api/version", get(ollama_version))
         .route("/api/tags", get(ollama_tags))
+        .route("/api/ps", get(ollama_ps))
         .route("/api/show", post(ollama_show))
         .route("/api/chat", post(ollama_chat))
         .route("/api/generate", post(ollama_generate))
@@ -752,6 +756,7 @@ fn load_state_with_llama_port(
         gpu_backend: Arc::new(Mutex::new(GpuBackend::Unknown)),
         session_docs: Arc::new(Mutex::new(SessionDocStore::new())),
         verified_hashes: Arc::new(Mutex::new(HashMap::new())),
+        arch_meta_cache: Arc::new(Mutex::new(HashMap::new())),
         ha_override: false,
         ctx_override: None,
         kv_override: None,
@@ -799,34 +804,19 @@ fn present_catalog_models(state: &RuntimeState) -> Vec<ModelEntry> {
 /// catalog model or multimodal projector (`mmproj-*.gguf`) is never listed as
 /// a standalone chat model.
 fn present_drop_in_models(state: &RuntimeState, catalog_models: &[ModelEntry]) -> Vec<DropInModel> {
-    let known_mmproj: std::collections::HashSet<&str> = state
-        .catalog
-        .as_ref()
-        .map(|c| {
-            c.models
-                .iter()
-                .filter_map(|m| m.mmproj.as_ref().map(|mm| mm.file_name.as_str()))
-                .collect()
-        })
-        .unwrap_or_default();
+    let mut skip_files: std::collections::HashSet<String> =
+        catalog_models.iter().map(|m| m.file_name.clone()).collect();
+    if let Some(catalog) = &state.catalog {
+        for m in &catalog.models {
+            if let Some(mm) = &m.mmproj {
+                skip_files.insert(mm.file_name.clone());
+            }
+        }
+    }
     state
         .layout
-        .discover_drop_in_models()
+        .discover_drop_in_models_filtered(&skip_files, |p| cached_arch_meta(state, p))
         .unwrap_or_default()
-        .into_iter()
-        .filter(|d| {
-            d.path
-                .file_name()
-                .and_then(|n| n.to_str())
-                .map(|n| {
-                    let lower = n.to_ascii_lowercase();
-                    !lower.starts_with("mmproj")
-                        && !known_mmproj.contains(n)
-                        && !catalog_models.iter().any(|m| m.file_name == n)
-                })
-                .unwrap_or(true)
-        })
-        .collect()
 }
 
 /// The id a drop-in model is addressed by: its filename without `.gguf`.
@@ -859,7 +849,7 @@ fn status_payload(state: &RuntimeState, message: &str) -> RuntimeStatus {
     // falls back to a conservative heuristic.
     let catalog_arch_meta: Vec<Option<ArchMeta>> = catalog_models
         .iter()
-        .map(|m| usbuddy_core::gguf::read_arch_meta(&state.layout.models_dir().join(&m.file_name)))
+        .map(|m| cached_arch_meta(state, &state.layout.models_dir().join(&m.file_name)))
         .collect();
 
     let drop_in_models = present_drop_in_models(state, &catalog_models);
@@ -1218,7 +1208,7 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
     // selected KV-cache precision (`f16`, `q8_0`, `q4_0`). Fall back to a
     // size-proportional heuristic when a GGUF header cannot be parsed rather
     // than assuming a 70B non-GQA KV footprint.
-    let kv_f16 = usbuddy_core::gguf::read_arch_meta(&params.model_path)
+    let kv_f16 = cached_arch_meta(state, &params.model_path)
         .map(|a| a.kv_bytes_per_token_f16())
         .unwrap_or_else(|| estimate_kv_bytes_per_token_from_size(params.model_bytes));
     let kv_bytes_per_token = params.kv_cache_type.scaled_kv_bytes_per_token(kv_f16);
@@ -1246,7 +1236,7 @@ async fn start_llama(state: &RuntimeState, params: &LaunchParams) -> Result<RamD
         && let Ok(candidate) = resolve_model_path(state, draft_id)
     {
         let draft_bytes = std::fs::metadata(&candidate).map(|m| m.len()).unwrap_or(0);
-        let draft_kv_f16 = usbuddy_core::gguf::read_arch_meta(&candidate)
+        let draft_kv_f16 = cached_arch_meta(state, &candidate)
             .map(|a| a.kv_bytes_per_token_f16())
             .unwrap_or_else(|| estimate_kv_bytes_per_token_from_size(draft_bytes));
         let draft_estimate = RamEstimateInput {
@@ -2132,7 +2122,7 @@ fn resolve_bridge_model(state: &RuntimeState, name: &str, ctx_tokens: u32) -> Op
     // and adapt context + KV cache cleanly on constrained (< 8 GiB) SBC hosts
     // so Home Assistant appliances never hit Red band just because a desktop
     // default requested 16,384 F16 context tokens.
-    let arch = usbuddy_core::gguf::read_arch_meta(&model_path);
+    let arch = cached_arch_meta(state, &model_path);
     let trained_cap = arch.as_ref().map(|a| a.context_length);
     let prefs = chats::RuntimePrefs::load(&state.layout.runtime_prefs_path());
     let memory = detect_memory();
@@ -2529,6 +2519,19 @@ async fn ollama_version(
     })))
 }
 
+fn cached_arch_meta(state: &RuntimeState, path: &std::path::Path) -> Option<ArchMeta> {
+    if let Ok(cache) = state.arch_meta_cache.lock()
+        && let Some(hit) = cache.get(path)
+    {
+        return hit.clone();
+    }
+    let parsed = usbuddy_core::gguf::read_arch_meta(path);
+    if let Ok(mut cache) = state.arch_meta_cache.lock() {
+        cache.insert(path.to_path_buf(), parsed.clone());
+    }
+    parsed
+}
+
 async fn ollama_tags(
     State(state): State<Arc<RuntimeState>>,
 ) -> Result<Json<serde_json::Value>, AppError> {
@@ -2539,7 +2542,7 @@ async fn ollama_tags(
 
     for m in &catalog_models {
         let path = state.layout.models_dir().join(&m.file_name);
-        let family = usbuddy_core::gguf::read_arch_meta(&path)
+        let family = cached_arch_meta(&state, &path)
             .map(|a| a.architecture)
             .unwrap_or_else(|| m.family_id.clone());
         models.push(serde_json::json!({
@@ -2549,6 +2552,7 @@ async fn ollama_tags(
             "size": m.size_bytes,
             "digest": m.sha256,
             "details": {
+                "parent_model": "",
                 "format": "gguf",
                 "family": family,
                 "families": [family],
@@ -2574,6 +2578,7 @@ async fn ollama_tags(
             "size": d.size_bytes,
             "digest": "",
             "details": {
+                "parent_model": "",
                 "format": "gguf",
                 "family": family,
                 "families": [family],
@@ -2594,6 +2599,7 @@ async fn ollama_tags(
             "size": 35_335_380u64,
             "digest": "c9d915eca282ed42d1a09b143b592adb4cc6744ffe2d294adf5cfc5548170c38",
             "details": {
+                "parent_model": "",
                 "format": "cact",
                 "family": "needle3",
                 "families": ["needle3"],
@@ -2603,6 +2609,37 @@ async fn ollama_tags(
         }));
     }
 
+    Ok(Json(serde_json::json!({ "models": models })))
+}
+
+async fn ollama_ps(
+    State(state): State<Arc<RuntimeState>>,
+) -> Result<Json<serde_json::Value>, AppError> {
+    ha_guard(&state)?;
+    let running = llama_alive(&state).unwrap_or(false);
+    let loaded = state.last_launch.lock().ok().and_then(|g| g.clone());
+    let mut models = Vec::new();
+    if running && let Some(p) = loaded {
+        let family = cached_arch_meta(&state, &p.model_path)
+            .map(|a| a.architecture)
+            .unwrap_or_else(|| "gguf".into());
+        models.push(serde_json::json!({
+            "name": p.model_id,
+            "model": p.model_id,
+            "size": p.model_bytes,
+            "size_vram": 0,
+            "digest": "",
+            "context_length": p.context_tokens,
+            "details": {
+                "parent_model": "",
+                "format": "gguf",
+                "family": family,
+                "families": [family],
+                "parameter_size": "",
+                "quantization_level": "",
+            }
+        }));
+    }
     Ok(Json(serde_json::json!({ "models": models })))
 }
 
@@ -2622,9 +2659,12 @@ async fn ollama_show(
             "parameters": "",
             "template": "",
             "details": {
+                "parent_model": "",
                 "format": "cact",
                 "family": "needle3",
                 "families": ["needle3"],
+                "parameter_size": "121M",
+                "quantization_level": "CACTUS_2BIT",
             },
             "model_info": {
                 "general.architecture": "needle3",
@@ -2635,7 +2675,7 @@ async fn ollama_show(
     }
     let arch = resolve_model_path(&state, name)
         .ok()
-        .and_then(|p| usbuddy_core::gguf::read_arch_meta(&p));
+        .and_then(|p| cached_arch_meta(&state, &p));
     let family = arch
         .as_ref()
         .map(|a| a.architecture.clone())
@@ -2655,9 +2695,12 @@ async fn ollama_show(
         "parameters": "",
         "template": "",
         "details": {
+            "parent_model": "",
             "format": "gguf",
             "family": family,
             "families": [family],
+            "parameter_size": "",
+            "quantization_level": "",
         },
         "model_info": model_info,
         "capabilities": ["completion", "tools"],
@@ -2874,15 +2917,15 @@ fn resolve_model_path(state: &RuntimeState, model_id: &str) -> Result<PathBuf, A
             return Ok(path);
         }
     }
-    if let Ok(drops) = state.layout.discover_drop_in_models()
-        && let Some(drop) = drops.iter().find(|d| {
-            d.path
-                .file_stem()
-                .and_then(|s| s.to_str())
-                .map(|s| s == model_id)
-                .unwrap_or(false)
-        })
-    {
+    let catalog_models = present_catalog_models(state);
+    let drops = present_drop_in_models(state, &catalog_models);
+    if let Some(drop) = drops.iter().find(|d| {
+        d.path
+            .file_stem()
+            .and_then(|s| s.to_str())
+            .map(|s| s == model_id)
+            .unwrap_or(false)
+    }) {
         return Ok(drop.path.clone());
     }
     Err(AppError::bad_request(format!(
@@ -3322,6 +3365,7 @@ async fn api_mimir_rename_session(
 // Error type
 // ---------------------------------------------------------------------------
 
+#[derive(Debug)]
 struct AppError {
     status: StatusCode,
     message: String,
@@ -4023,6 +4067,48 @@ mod tests {
                 .into_openai()
                 .openai_type,
             Some("invalid_request_error")
+        );
+    }
+
+    #[tokio::test]
+    async fn ollama_endpoints_return_valid_schema_and_skip_mmproj() {
+        let dir = tempfile::tempdir().unwrap();
+        let layout = DriveLayout::new(dir.path());
+        layout.initialize_structure("0.1.8").unwrap();
+        std::fs::write(layout.models_dir().join("tiny-model.gguf"), b"not-gguf").unwrap();
+        std::fs::write(layout.models_dir().join("mmproj-vision.gguf"), b"not-gguf").unwrap();
+
+        let mut state = load_state(dir.path().to_path_buf(), 0, 8765).unwrap();
+        state.ha_override = true;
+        let state = Arc::new(state);
+
+        let Json(ver) = ollama_version(State(state.clone())).await.unwrap();
+        assert!(ver["version"].as_str().unwrap().ends_with("-usbuddy"));
+
+        let Json(tags) = ollama_tags(State(state.clone())).await.unwrap();
+        let models = tags["models"].as_array().unwrap();
+        assert_eq!(models.len(), 1, "mmproj sidecar must not be advertised");
+        assert_eq!(models[0]["name"], "tiny-model");
+        assert_eq!(models[0]["model"], "tiny-model");
+        assert_eq!(models[0]["details"]["parent_model"], "");
+        assert_eq!(models[0]["details"]["format"], "gguf");
+
+        let Json(ps) = ollama_ps(State(state.clone())).await.unwrap();
+        assert_eq!(ps["models"].as_array().unwrap().len(), 0);
+
+        let Json(show) = ollama_show(
+            State(state.clone()),
+            Json(serde_json::json!({ "name": "tiny-model" })),
+        )
+        .await
+        .unwrap();
+        assert_eq!(show["details"]["parent_model"], "");
+        assert!(
+            show["capabilities"]
+                .as_array()
+                .unwrap()
+                .iter()
+                .any(|c| c == "tools")
         );
     }
 }
