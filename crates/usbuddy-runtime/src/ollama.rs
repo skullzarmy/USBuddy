@@ -23,6 +23,7 @@ pub struct ToolCompactionStats {
     pub after_bytes: usize,
     pub system_bytes: usize,
     pub active_domain_count: usize,
+    pub kept_names: Vec<String>,
 }
 
 const KNOWN_HA_DOMAINS: &[&str] = &[
@@ -274,27 +275,293 @@ fn compact_schema(
     Value::Object(out)
 }
 
-/// Prunes unused domain-specific Home Assistant Assist tools and strips verbose
-/// JSON-Schema boilerplate in place. Handles both legacy (`Hass*`) and HA 2026+
-/// namespaced tools (`homeassistant__GetLiveContext`, `intent__HassTurnOn`,
-/// `light__HassLightSet`, etc.) as well as any oversized Ollama tool payload.
+/// Maximum tools forwarded to local models / Needle 3 when Home Assistant
+/// dumps 20-100+ tools (intents + scripts + integrations). Keeps core tools
+/// plus the top query-matched tools so prompts stay ~1.5k-2.5k tokens instead
+/// of 8k-15k tokens.
+const MAX_LOCAL_HA_TOOLS: usize = 12;
+
+fn is_core_ha_tool(name: &str) -> bool {
+    let base = name.rsplit_once("__").map(|(_, b)| b).unwrap_or(name);
+    matches!(
+        base,
+        "GetLiveContext"
+            | "HassGetState"
+            | "HassTurnOn"
+            | "HassTurnOff"
+            | "HassToggle"
+            | "HassNevermind"
+    )
+}
+
+/// Split camelCase / snake_case / whitespace into lowercase search tokens.
+fn tokenize_identifier(text: &str) -> Vec<String> {
+    let mut out = Vec::new();
+    let mut cur = String::new();
+    let mut prev_lower = false;
+    for ch in text.chars() {
+        if ch.is_ascii_alphanumeric() {
+            if ch.is_ascii_uppercase() && prev_lower && !cur.is_empty() {
+                out.push(cur.to_ascii_lowercase());
+                cur.clear();
+            }
+            cur.push(ch);
+            prev_lower = ch.is_ascii_lowercase();
+        } else {
+            if !cur.is_empty() {
+                out.push(cur.to_ascii_lowercase());
+                cur.clear();
+            }
+            prev_lower = false;
+        }
+    }
+    if !cur.is_empty() {
+        out.push(cur.to_ascii_lowercase());
+    }
+    out.into_iter().filter(|t| t.len() >= 2).collect()
+}
+
+/// Expand natural-language user words into HA tool keywords so e.g.
+/// "dim the bedroom lamp" scores `HassLightSet` and "how hot is it" scores
+/// `climate` / `temperature`.
+fn expand_ha_query_tokens(user_text: &str) -> HashSet<String> {
+    const STOPWORDS: &[&str] = &[
+        "am", "an", "and", "are", "as", "at", "be", "by", "can", "did", "do", "does", "for",
+        "from", "get", "has", "have", "how", "if", "in", "is", "it", "many", "me", "my", "no",
+        "of", "on", "or", "please", "so", "that", "the", "there", "this", "to", "up", "us", "was",
+        "we", "were", "what", "when", "where", "which", "who", "with", "you", "your",
+    ];
+    let mut toks: HashSet<String> = tokenize_identifier(user_text)
+        .into_iter()
+        .filter(|t| !STOPWORDS.contains(&t.as_str()))
+        .collect();
+    let extra_pairs: &[(&[&str], &[&str])] = &[
+        (
+            &[
+                "light",
+                "lights",
+                "lamp",
+                "lamps",
+                "dim",
+                "dimmer",
+                "bright",
+                "brighter",
+                "brightness",
+                "dark",
+                "darker",
+                "color",
+                "colour",
+                "bulb",
+                "bulbs",
+            ],
+            &[
+                "light",
+                "brightness",
+                "color",
+                "turn",
+                "live",
+                "context",
+                "state",
+            ],
+        ),
+        (
+            &[
+                "temp",
+                "temperature",
+                "thermostat",
+                "heat",
+                "heating",
+                "cool",
+                "cooling",
+                "hvac",
+                "ac",
+                "hot",
+                "cold",
+                "warm",
+                "chilly",
+                "freezing",
+                "degree",
+                "degrees",
+            ],
+            &[
+                "climate",
+                "temperature",
+                "hvac",
+                "thermostat",
+                "live",
+                "context",
+            ],
+        ),
+        (
+            &[
+                "volume", "louder", "quieter", "mute", "unmute", "music", "song", "play", "pause",
+                "skip", "next", "previous", "tv", "speaker", "media",
+            ],
+            &[
+                "media", "player", "volume", "mute", "pause", "play", "next", "previous",
+            ],
+        ),
+        (
+            &[
+                "timer",
+                "timers",
+                "alarm",
+                "countdown",
+                "minute",
+                "minutes",
+                "second",
+                "seconds",
+                "hour",
+                "hours",
+            ],
+            &[
+                "timer", "cancel", "start", "pause", "resume", "increase", "decrease", "status",
+            ],
+        ),
+        (
+            &["lock", "locks", "unlock", "door", "doors", "deadbolt"],
+            &["lock", "unlock", "turn"],
+        ),
+        (
+            &[
+                "blind", "blinds", "shade", "shades", "curtain", "curtains", "garage", "shutter",
+                "cover", "open", "close", "position",
+            ],
+            &[
+                "cover", "position", "valve", "open", "close", "stop", "moving",
+            ],
+        ),
+        (
+            &["fan", "fans", "speed", "breeze"],
+            &["fan", "speed", "percentage"],
+        ),
+        (
+            &[
+                "list",
+                "shopping",
+                "grocery",
+                "groceries",
+                "todo",
+                "buy",
+                "add",
+                "item",
+            ],
+            &["list", "todo", "shopping", "item", "complete", "add"],
+        ),
+        (
+            &["schedule", "later", "delay", "remind", "reminder", "after"],
+            &["schedule", "command", "timer"],
+        ),
+        (
+            &["time", "date", "today", "tomorrow", "day", "clock"],
+            &["date", "time", "current"],
+        ),
+        (
+            &["vacuum", "clean", "mop", "sweep", "roomba"],
+            &["vacuum", "start", "return", "base"],
+        ),
+        (
+            &["broadcast", "announce", "intercom", "say"],
+            &["broadcast", "assist", "satellite"],
+        ),
+    ];
+    let snapshot: Vec<String> = toks.iter().cloned().collect();
+    for (triggers, expansions) in extra_pairs {
+        if snapshot.iter().any(|w| triggers.contains(&w.as_str())) {
+            for &exp in *expansions {
+                toks.insert(exp.to_string());
+            }
+        }
+    }
+    toks
+}
+
+fn score_tool_for_query(tool: &Value, query_tokens: &HashSet<String>) -> u32 {
+    if query_tokens.is_empty() {
+        return 0;
+    }
+    let func = tool.get("function").unwrap_or(tool);
+    let name = func.get("name").and_then(Value::as_str).unwrap_or("");
+    let desc = func
+        .get("description")
+        .and_then(Value::as_str)
+        .unwrap_or("");
+    let mut score = 0u32;
+    for tok in tokenize_identifier(name) {
+        if query_tokens.contains(&tok) {
+            score = score.saturating_add(10);
+        }
+    }
+    for tok in tokenize_identifier(desc) {
+        if query_tokens.contains(&tok) {
+            score = score.saturating_add(3);
+        }
+    }
+    if let Some(props) = func
+        .get("parameters")
+        .and_then(|p| p.get("properties"))
+        .and_then(Value::as_object)
+    {
+        for prop_key in props.keys() {
+            for tok in tokenize_identifier(prop_key) {
+                if query_tokens.contains(&tok) {
+                    score = score.saturating_add(2);
+                }
+            }
+        }
+    }
+    score
+}
+
+/// Prunes unused domain-specific Home Assistant Assist tools, applies Top-K
+/// relevance filtering when HA dumps >12 tools (e.g. 70+ intents/scripts), and
+/// strips verbose JSON-Schema boilerplate in place.
 pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionStats> {
     let tools = req_json.get("tools")?.as_array()?;
     if tools.is_empty() {
         return None;
     }
 
-    let system_prompt: String = req_json
-        .get("messages")
-        .and_then(Value::as_array)
-        .map(|msgs| {
-            msgs.iter()
+    let msgs = req_json.get("messages").and_then(Value::as_array);
+    let system_prompt: String = msgs
+        .map(|arr| {
+            arr.iter()
                 .filter(|m| m.get("role").and_then(Value::as_str) == Some("system"))
                 .filter_map(|m| m.get("content").and_then(Value::as_str))
                 .collect::<Vec<_>>()
                 .join("\n")
         })
         .unwrap_or_default();
+    let last_user_text: String = msgs
+        .and_then(|arr| {
+            arr.iter()
+                .rev()
+                .find(|m| m.get("role").and_then(Value::as_str) == Some("user"))
+                .and_then(|m| m.get("content").and_then(Value::as_str))
+        })
+        .unwrap_or("")
+        .to_string();
+
+    // Always preserve any tool already called earlier in this conversation so
+    // multi-turn tool-result loops stay consistent.
+    let mut history_tools: HashSet<String> = HashSet::new();
+    if let Some(arr) = msgs {
+        for m in arr {
+            if let Some(calls) = m.get("tool_calls").and_then(Value::as_array) {
+                for c in calls {
+                    if let Some(n) = c
+                        .get("function")
+                        .unwrap_or(c)
+                        .get("name")
+                        .and_then(Value::as_str)
+                    {
+                        history_tools.insert(n.to_string());
+                    }
+                }
+            }
+        }
+    }
+
     let system_bytes = system_prompt.len();
     let active_domains = extract_ha_domains_from_system(&system_prompt);
 
@@ -326,7 +593,7 @@ pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionSt
         let Some(name) = func.get("name").and_then(Value::as_str) else {
             continue;
         };
-        if looks_like_ha && !keep_ha_tool(name, &active_domains) {
+        if looks_like_ha && !history_tools.contains(name) && !keep_ha_tool(name, &active_domains) {
             continue;
         }
         let desc = func
@@ -351,6 +618,52 @@ pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionSt
         }));
     }
 
+    // When HA still sends > MAX_LOCAL_HA_TOOLS (e.g. 69 intents/scripts),
+    // select core tools + history tools + top query-relevant tools so local
+    // models and Needle 3 stay well inside fast prompt budgets.
+    if compacted.len() > MAX_LOCAL_HA_TOOLS {
+        let query_tokens = expand_ha_query_tokens(&last_user_text);
+        let mut must_keep: Vec<usize> = Vec::new();
+        let mut scored_rest: Vec<(usize, u32)> = Vec::new();
+
+        for (idx, tool) in compacted.iter().enumerate() {
+            let name = tool
+                .get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .unwrap_or("");
+            if is_core_ha_tool(name) || history_tools.contains(name) {
+                must_keep.push(idx);
+            } else {
+                let s = score_tool_for_query(tool, &query_tokens);
+                scored_rest.push((idx, s));
+            }
+        }
+        scored_rest.sort_by(|a, b| b.1.cmp(&a.1).then_with(|| a.0.cmp(&b.0)));
+
+        let remaining_slots = MAX_LOCAL_HA_TOOLS.saturating_sub(must_keep.len());
+        let mut chosen_indices: Vec<usize> = must_keep;
+        for (idx, _) in scored_rest.into_iter().take(remaining_slots) {
+            chosen_indices.push(idx);
+        }
+        // Keep original deterministic order for KV-cache stability across turns.
+        chosen_indices.sort_unstable();
+        chosen_indices.dedup();
+        compacted = chosen_indices
+            .into_iter()
+            .map(|i| compacted[i].clone())
+            .collect();
+    }
+
+    let kept_names: Vec<String> = compacted
+        .iter()
+        .filter_map(|t| {
+            t.get("function")
+                .and_then(|f| f.get("name"))
+                .and_then(Value::as_str)
+                .map(ToOwned::to_owned)
+        })
+        .collect();
     let after_count = compacted.len();
     let after_bytes = serde_json::to_string(&compacted)
         .map(|s| s.len())
@@ -364,6 +677,7 @@ pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionSt
         after_bytes,
         system_bytes,
         active_domain_count: active_domains.len(),
+        kept_names,
     })
 }
 
@@ -994,6 +1308,132 @@ mod tests {
                 "intent__HassTurnOn",
                 "light__HassLightSet"
             ]
+        );
+    }
+
+    #[test]
+    fn top_k_selects_relevant_tools_from_large_ha_catalog() {
+        let mut tools = vec![
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "homeassistant__GetLiveContext",
+                    "description": "Provides real-time state of exposed entities.",
+                    "parameters": { "type": "object", "properties": {} }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "intent__HassTurnOn",
+                    "description": "Turns on a device or entity.",
+                    "parameters": { "type": "object", "properties": { "name": { "type": "string" } } }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "intent__HassTurnOff",
+                    "description": "Turns off a device or entity.",
+                    "parameters": { "type": "object", "properties": { "name": { "type": "string" } } }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "intent__HassToggle",
+                    "description": "Toggles a device or entity.",
+                    "parameters": { "type": "object", "properties": { "name": { "type": "string" } } }
+                }
+            }),
+            json!({
+                "type": "function",
+                "function": {
+                    "name": "intent__HassNevermind",
+                    "description": "Cancels the current request.",
+                    "parameters": { "type": "object", "properties": {} }
+                }
+            }),
+        ];
+        // Add 63 unrelated script/integration tools before the relevant light tool.
+        for i in 0..63 {
+            tools.push(json!({
+                "type": "function",
+                "function": {
+                    "name": format!("script__unrelated_routine_{i}"),
+                    "description": format!("Runs unrelated household automation number {i} on the hub with lots of extra schema prose."),
+                    "parameters": {
+                        "type": "object",
+                        "additionalProperties": false,
+                        "properties": {
+                            "target": { "type": "string", "description": "Unused verbose parameter description." },
+                            "mode": { "type": "string", "description": "Another unused verbose parameter description." }
+                        }
+                    }
+                }
+            }));
+        }
+        // Relevant light tool and a history tool buried at the end of the 70-tool list.
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "light__HassLightSet",
+                "description": "Sets brightness or color of a light.",
+                "parameters": { "type": "object", "properties": { "brightness": { "type": "integer" } } }
+            }
+        }));
+        tools.push(json!({
+            "type": "function",
+            "function": {
+                "name": "script__custom_history_action",
+                "description": "Previously invoked script.",
+                "parameters": { "type": "object", "properties": {} }
+            }
+        }));
+        assert_eq!(tools.len(), 70);
+
+        let mut req = json!({
+            "model": "qwen3.5-4b-q4_k_m",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "Exposed entities:\n- names: Kitchen Light\n  domain: light\n- names: Custom\n  domain: script\n"
+                },
+                {
+                    "role": "assistant",
+                    "content": "",
+                    "tool_calls": [{
+                        "function": { "name": "script__custom_history_action", "arguments": {} }
+                    }]
+                },
+                { "role": "user", "content": "how many lights are on?" }
+            ],
+            "tools": tools,
+        });
+
+        let stats = compact_ha_request_tools(&mut req).expect("must compact 70-tool HA payload");
+        assert_eq!(stats.before_count, 70);
+        assert_eq!(stats.after_count, MAX_LOCAL_HA_TOOLS);
+        assert!(
+            stats.after_bytes < 4_000,
+            "12 compacted tools should fit well under 4 KB, got {} bytes",
+            stats.after_bytes
+        );
+        assert!(
+            stats
+                .kept_names
+                .contains(&"homeassistant__GetLiveContext".to_string())
+        );
+        assert!(stats.kept_names.contains(&"intent__HassTurnOn".to_string()));
+        assert!(
+            stats
+                .kept_names
+                .contains(&"light__HassLightSet".to_string())
+        );
+        assert!(
+            stats
+                .kept_names
+                .contains(&"script__custom_history_action".to_string())
         );
     }
 }
