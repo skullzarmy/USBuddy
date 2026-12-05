@@ -263,6 +263,11 @@ pub fn ollama_tools_to_needle_json(tools: &[Value]) -> String {
     serde_json::to_string(&converted).unwrap_or_else(|_| "[]".to_string())
 }
 
+/// Conservative UTF-8 byte cap before invoking Needle 3's 8,192-token context
+/// window (~3.2 bytes/token on JSON schemas) so oversized prompts skip in 0 ms
+/// instead of spending 30+ seconds failing inside `cactus_init`.
+const NEEDLE3_MAX_PREFIX_BYTES: usize = 24_000;
+
 /// Run Needle 3 (`needle3.cact`) against a user utterance + Home Assistant tool schemas.
 pub fn run_needle3_route(
     lib_path: &Path,
@@ -272,6 +277,12 @@ pub fn run_needle3_route(
     user_input: &str,
 ) -> Result<NeedleDecision, String> {
     let tools_json = ollama_tools_to_needle_json(ollama_tools);
+    let prefix_bytes = system_prompt.len().saturating_add(tools_json.len());
+    if prefix_bytes > NEEDLE3_MAX_PREFIX_BYTES {
+        return Err(format!(
+            "prefix too large for needle3 8k context ({prefix_bytes} bytes > {NEEDLE3_MAX_PREFIX_BYTES} byte fast-skip limit)"
+        ));
+    }
     let sys_c = CString::new(system_prompt).map_err(|e| format!("invalid system prompt: {e}"))?;
     let tools_c = CString::new(tools_json).map_err(|e| format!("invalid tools json: {e}"))?;
     let input_c = CString::new(user_input).map_err(|e| format!("invalid input: {e}"))?;

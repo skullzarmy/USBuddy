@@ -36,6 +36,7 @@
 #   --port <port>          Ollama/OpenAI HTTP port (default: 8765)
 #   --no-voice             Skip all voice packs (STT, TTS, Needle 3)
 #   --no-systemd           Install into folder only; skip systemd unit setup
+#   --update               Fast in-place runtime update on an existing install dir
 #   -y, --yes              Non-interactive mode (accept defaults / CLI flags)
 #   -h, --help             Show this help
 set -euo pipefail
@@ -56,6 +57,7 @@ CTX_TOKENS="24576"
 KV_CACHE_TYPE="q8_0"
 HTTP_PORT="8765"
 SETUP_SYSTEMD="true"
+UPDATE_ONLY="false"
 NON_INTERACTIVE="false"
 MODELS_EXPLICIT="false"
 VOICE_EXPLICIT="false"
@@ -83,6 +85,7 @@ while [ $# -gt 0 ]; do
       shift
       ;;
     --no-systemd) SETUP_SYSTEMD="false"; shift ;;
+    --update) UPDATE_ONLY="true"; NON_INTERACTIVE="true"; shift ;;
     -y|--yes|--non-interactive) NON_INTERACTIVE="true"; shift ;;
     -h|--help)
       sed -n '2,36p' "$0"
@@ -268,6 +271,77 @@ CATALOG_FILE="${TMP_DIR}/official.catalog.json"
 curl -fsSL "${BASE_DL}/official.catalog.json" -o "$CATALOG_FILE"
 
 # ---------------------------------------------------------------------------
+# Fast in-place runtime update mode (`--update`) — keeps existing models,
+# llama-server, voice engines, and systemd unit untouched; atomically stages
+# versions/$VER with rollback preserved in current.json and restarts service.
+# ---------------------------------------------------------------------------
+if [ "$UPDATE_ONLY" = "true" ]; then
+  if [ ! -f "${INSTALL_DIR}/current.json" ]; then
+    echo "No existing USBuddy install found at ${INSTALL_DIR} (missing current.json)." >&2
+    exit 1
+  fi
+  PREV_VER="$(jq -r '.active // empty' "${INSTALL_DIR}/current.json")"
+  echo "==> Updating ${INSTALL_DIR} (${PREV_VER:-unknown} -> ${VER})..."
+  RUNTIME_ASSET="usbuddy-runtime-linux-${ARCHDIR}"
+  curl -fsSL "${BASE_DL}/SHA256SUMS.txt" -o "${TMP_DIR}/SHA256SUMS.txt"
+  curl -fsSL "${BASE_DL}/${RUNTIME_ASSET}" -o "${TMP_DIR}/${RUNTIME_ASSET}"
+  EXPECTED_SHA="$(awk -v f="$RUNTIME_ASSET" '{
+    p = $2; sub(/^\*/, "", p);
+    n = split(p, parts, "/");
+    if (parts[n] == f) { print $1; exit }
+  }' "${TMP_DIR}/SHA256SUMS.txt")"
+  if [ -z "$EXPECTED_SHA" ]; then
+    echo "${RUNTIME_ASSET} not found in SHA256SUMS.txt for ${TAG}." >&2
+    exit 1
+  fi
+  printf '%s  %s\n' "$EXPECTED_SHA" "${TMP_DIR}/${RUNTIME_ASSET}" | sha256sum -c -
+  chmod +x "${TMP_DIR}/${RUNTIME_ASSET}"
+  "${TMP_DIR}/${RUNTIME_ASSET}" --version
+
+  if [ "$PREV_VER" = "$VER" ]; then
+    DEST_BIN="${INSTALL_DIR}/versions/${VER}/bin/linux-${ARCHDIR}/usbuddy-runtime"
+    mkdir -p "$(dirname "$DEST_BIN")"
+    cp "${TMP_DIR}/${RUNTIME_ASSET}" "${DEST_BIN}.tmp"
+    chmod +x "${DEST_BIN}.tmp"
+    mv -f "${DEST_BIN}.tmp" "$DEST_BIN"
+  else
+    STAGE_DIR="${INSTALL_DIR}/versions/${VER}.tmp"
+    FINAL_DIR="${INSTALL_DIR}/versions/${VER}"
+    rm -rf "$STAGE_DIR"
+    if [ -n "$PREV_VER" ] && [ -d "${INSTALL_DIR}/versions/${PREV_VER}" ]; then
+      cp -a "${INSTALL_DIR}/versions/${PREV_VER}" "$STAGE_DIR"
+    else
+      mkdir -p "$STAGE_DIR"
+    fi
+    mkdir -p "${STAGE_DIR}/bin/linux-${ARCHDIR}"
+    cp "${TMP_DIR}/${RUNTIME_ASSET}" "${STAGE_DIR}/bin/linux-${ARCHDIR}/usbuddy-runtime"
+    chmod +x "${STAGE_DIR}/bin/linux-${ARCHDIR}/usbuddy-runtime"
+    jq -n --arg ver "$VER" '{schema: 1, version: $ver}' > "${STAGE_DIR}/version.json"
+    rm -rf "$FINAL_DIR"
+    mv "$STAGE_DIR" "$FINAL_DIR"
+    jq -n --arg active "$VER" --arg prev "$PREV_VER" \
+      '{schema: 1, active: $active, previous: (if $prev == "" then null else $prev end)}' \
+      > "${INSTALL_DIR}/current.json.tmp"
+    mv -f "${INSTALL_DIR}/current.json.tmp" "${INSTALL_DIR}/current.json"
+  fi
+  cp "$CATALOG_FILE" "${INSTALL_DIR}/catalog.json"
+
+  if systemctl list-unit-files usbuddy-ha.service >/dev/null 2>&1; then
+    echo "==> Restarting usbuddy-ha.service..."
+    systemctl restart usbuddy-ha
+    for _ in 1 2 3 4 5 6 7 8 9 10; do
+      if VER_JSON="$(curl -fsS --max-time 2 "http://127.0.0.1:${HTTP_PORT}/api/version" 2>/dev/null)"; then
+        echo "    Live: ${VER_JSON}"
+        break
+      fi
+      sleep 1
+    done
+  fi
+  echo "${C_GREEN}Updated ${INSTALL_DIR} to v${VER} (rollback preserved: previous=${PREV_VER}).${C_RESET}"
+  exit 0
+fi
+
+# ---------------------------------------------------------------------------
 # Step 1: Install directory, optional stick copy, and GPU backend
 # ---------------------------------------------------------------------------
 if [ "$NON_INTERACTIVE" != "true" ]; then
@@ -342,10 +416,17 @@ fit_tag() {
   fi
 }
 
-# Build default suggested model based on detected hardware (used only as a hint
-# in the prompt or when --yes is passed without --models).
+# Build default suggested model based on detected hardware + CPU vs GPU (used
+# only as a hint in the prompt or when --yes is passed without --models).
 suggested_model_for_host() {
-  if [ "$FIT_BUDGET_MB" -ge 20000 ]; then
+  if [ "$GPU_BACKEND" = "cpu" ]; then
+    # CPU-only hosts: favor fast hybrid 2B-4B models over heavy 7B+ weights.
+    if [ "$FIT_BUDGET_MB" -ge 10000 ]; then
+      echo "qwen3.5-4b-q4_k_m"
+    else
+      echo "qwen3.5-2b-q4_k_m"
+    fi
+  elif [ "$FIT_BUDGET_MB" -ge 20000 ]; then
     echo "gemma-4-26b-a4b-it-q4_k_m"
   elif [ "$FIT_BUDGET_MB" -ge 9000 ]; then
     echo "qwen3.5-9b-q4_k_m"

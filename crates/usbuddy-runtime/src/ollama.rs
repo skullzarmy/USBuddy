@@ -10,7 +10,320 @@
 //! including converting `tool_calls[].function.arguments` between OpenAI's
 //! JSON-encoded string and Ollama's native JSON object.
 
+use std::collections::HashSet;
+
 use serde_json::{Value, json};
+
+/// Result of compacting Home Assistant's verbose Assist tool schemas.
+#[derive(Debug, Clone, Copy, PartialEq, Eq)]
+pub struct ToolCompactionStats {
+    pub before_count: usize,
+    pub after_count: usize,
+    pub before_bytes: usize,
+    pub after_bytes: usize,
+}
+
+const KNOWN_HA_DOMAINS: &[&str] = &[
+    "alarm_control_panel",
+    "assist_satellite",
+    "automation",
+    "binary_sensor",
+    "button",
+    "calendar",
+    "camera",
+    "climate",
+    "cover",
+    "date",
+    "datetime",
+    "device_tracker",
+    "event",
+    "fan",
+    "group",
+    "humidifier",
+    "image",
+    "input_boolean",
+    "input_button",
+    "input_datetime",
+    "input_number",
+    "input_select",
+    "input_text",
+    "lawn_mower",
+    "light",
+    "lock",
+    "media_player",
+    "notify",
+    "number",
+    "person",
+    "remote",
+    "scene",
+    "schedule",
+    "script",
+    "select",
+    "sensor",
+    "siren",
+    "switch",
+    "text",
+    "time",
+    "timer",
+    "todo",
+    "shopping_list",
+    "update",
+    "vacuum",
+    "valve",
+    "water_heater",
+    "weather",
+    "zone",
+];
+
+fn extract_ha_domains_from_system(system_prompt: &str) -> HashSet<String> {
+    let mut domains = HashSet::new();
+    for line in system_prompt.lines() {
+        let trimmed = line.trim();
+        if let Some(rest) = trimmed.strip_prefix("domain:") {
+            let d = rest
+                .trim()
+                .trim_matches('"')
+                .trim_matches('\'')
+                .to_ascii_lowercase();
+            if !d.is_empty() && d.chars().all(|c| c.is_ascii_alphanumeric() || c == '_') {
+                domains.insert(d);
+            }
+        }
+    }
+    let lower = system_prompt.to_ascii_lowercase();
+    for &d in KNOWN_HA_DOMAINS {
+        // Match YAML entity prefixes like `light.kitchen`, `switch.lamp`, etc.
+        let prefix = format!("{d}.");
+        if lower.contains(&prefix) {
+            domains.insert(d.to_string());
+        }
+    }
+    domains
+}
+
+/// Returns `true` if a Home Assistant tool should be kept given the exposed
+/// domains present in the system prompt. Universal/core tools and non-`Hass*`
+/// user tools are always kept.
+fn keep_ha_tool(name: &str, active_domains: &HashSet<String>) -> bool {
+    if active_domains.is_empty() {
+        return true;
+    }
+    let has = |d: &str| active_domains.contains(d);
+    if name.starts_with("HassLight") {
+        has("light")
+    } else if name.starts_with("HassClimate") {
+        has("climate")
+    } else if name.starts_with("HassFan") {
+        has("fan")
+    } else if name.starts_with("HassCover") {
+        has("cover")
+    } else if name.starts_with("HassValve") {
+        has("valve")
+    } else if name == "HassSetPosition" {
+        has("cover") || has("valve")
+    } else if name.starts_with("HassLock") {
+        has("lock")
+    } else if name.starts_with("HassMedia")
+        || name == "HassSetVolume"
+        || name == "HassSetVolumeRelative"
+    {
+        has("media_player")
+    } else if name.starts_with("HassVacuum") {
+        has("vacuum")
+    } else if name.starts_with("HassLawnMower") {
+        has("lawn_mower")
+    } else if name.starts_with("HassList") || name.starts_with("HassShoppingList") {
+        has("todo") || has("shopping_list")
+    } else if name == "HassBroadcast" {
+        has("assist_satellite")
+    } else {
+        true
+    }
+}
+
+fn short_description(desc: &str) -> String {
+    let trimmed = desc.trim();
+    if trimmed.is_empty() {
+        return String::new();
+    }
+    let first_line = trimmed.lines().next().unwrap_or(trimmed).trim();
+    let first_sent = first_line
+        .split_once(". ")
+        .map(|(s, _)| format!("{s}."))
+        .unwrap_or_else(|| first_line.to_string());
+    if first_sent.chars().count() <= 96 {
+        first_sent
+    } else {
+        let mut out: String = first_sent.chars().take(93).collect();
+        out.push_str("...");
+        out
+    }
+}
+
+fn compact_schema(
+    node: &Value,
+    prop_name: Option<&str>,
+    active_domains: &HashSet<String>,
+) -> Value {
+    let Some(obj) = node.as_object() else {
+        return node.clone();
+    };
+
+    // Unwrap nullable `anyOf`/`oneOf` like `[{"type": "string"}, {"type": "null"}]`.
+    for union_key in ["anyOf", "oneOf"] {
+        if let Some(variants) = obj.get(union_key).and_then(Value::as_array) {
+            let non_null: Vec<&Value> = variants
+                .iter()
+                .filter(|v| v.get("type").and_then(Value::as_str) != Some("null"))
+                .collect();
+            if non_null.len() == 1 {
+                return compact_schema(non_null[0], prop_name, active_domains);
+            }
+        }
+    }
+
+    let mut out = serde_json::Map::new();
+    for (k, v) in obj {
+        match k.as_str() {
+            // Strip schema boilerplate & nested property prose that bloats prompts.
+            "additionalProperties" | "$schema" | "title" | "default" | "examples" => continue,
+            "description" if prop_name.is_some() => continue,
+            "enum" => {
+                if let Some(arr) = v.as_array() {
+                    let is_domain_field =
+                        prop_name.is_some_and(|p| p == "domain" || p == "domains");
+                    if is_domain_field && arr.len() > 8 && !active_domains.is_empty() {
+                        let filtered: Vec<Value> = arr
+                            .iter()
+                            .filter(|item| {
+                                item.as_str().is_some_and(|s| {
+                                    active_domains.contains(&s.to_ascii_lowercase())
+                                })
+                            })
+                            .cloned()
+                            .collect();
+                        if !filtered.is_empty() {
+                            out.insert(k.clone(), Value::Array(filtered));
+                        }
+                    } else if arr.len() <= 24 {
+                        out.insert(k.clone(), v.clone());
+                    }
+                    // Giant enums (>24 items, e.g. 140 CSS color names) are dropped;
+                    // the sibling `"type": "string"` remains intact.
+                }
+            }
+            "properties" => {
+                if let Some(props) = v.as_object() {
+                    let mut compact_props = serde_json::Map::new();
+                    for (pk, pv) in props {
+                        compact_props
+                            .insert(pk.clone(), compact_schema(pv, Some(pk), active_domains));
+                    }
+                    out.insert(k.clone(), Value::Object(compact_props));
+                }
+            }
+            "items" => {
+                out.insert(k.clone(), compact_schema(v, prop_name, active_domains));
+            }
+            "required" => {
+                if v.as_array().is_some_and(|a| !a.is_empty()) {
+                    out.insert(k.clone(), v.clone());
+                }
+            }
+            _ => {
+                out.insert(k.clone(), v.clone());
+            }
+        }
+    }
+    Value::Object(out)
+}
+
+/// Prunes unused domain-specific Home Assistant Assist tools and strips verbose
+/// JSON-Schema boilerplate in place. Home Assistant's default Assist API sends
+/// ~14k-15k tokens of tool JSON (repeating a 50-domain enum across ~35 tools);
+/// compacting it cuts prompt size ~6-10x so Needle 3 fits inside its 8k window
+/// and local CPUs/GPUs respond in seconds instead of timing out.
+///
+/// No-op for non-Home-Assistant requests (only activates when at least one tool
+/// is named `Hass*` or `GetLiveContext`).
+pub fn compact_ha_request_tools(req_json: &mut Value) -> Option<ToolCompactionStats> {
+    let tools = req_json.get("tools")?.as_array()?;
+    if tools.is_empty() {
+        return None;
+    }
+    let looks_like_ha = tools.iter().any(|t| {
+        let name = t
+            .get("function")
+            .unwrap_or(t)
+            .get("name")
+            .and_then(Value::as_str)
+            .unwrap_or("");
+        name.starts_with("Hass") || name == "GetLiveContext"
+    });
+    if !looks_like_ha {
+        return None;
+    }
+
+    let system_prompt: String = req_json
+        .get("messages")
+        .and_then(Value::as_array)
+        .map(|msgs| {
+            msgs.iter()
+                .filter(|m| m.get("role").and_then(Value::as_str) == Some("system"))
+                .filter_map(|m| m.get("content").and_then(Value::as_str))
+                .collect::<Vec<_>>()
+                .join("\n")
+        })
+        .unwrap_or_default();
+    let active_domains = extract_ha_domains_from_system(&system_prompt);
+
+    let before_count = tools.len();
+    let before_bytes = serde_json::to_string(tools).map(|s| s.len()).unwrap_or(0);
+
+    let mut compacted = Vec::with_capacity(tools.len());
+    for tool in tools {
+        let func = tool.get("function").unwrap_or(tool);
+        let Some(name) = func.get("name").and_then(Value::as_str) else {
+            continue;
+        };
+        if !keep_ha_tool(name, &active_domains) {
+            continue;
+        }
+        let desc = func
+            .get("description")
+            .and_then(Value::as_str)
+            .map(short_description)
+            .unwrap_or_default();
+        let params = func
+            .get("parameters")
+            .map(|p| compact_schema(p, None, &active_domains))
+            .unwrap_or_else(|| json!({ "type": "object", "properties": {} }));
+
+        let mut f_obj = serde_json::Map::new();
+        f_obj.insert("name".into(), Value::String(name.to_string()));
+        if !desc.is_empty() {
+            f_obj.insert("description".into(), Value::String(desc));
+        }
+        f_obj.insert("parameters".into(), params);
+        compacted.push(json!({
+            "type": "function",
+            "function": Value::Object(f_obj),
+        }));
+    }
+
+    let after_count = compacted.len();
+    let after_bytes = serde_json::to_string(&compacted)
+        .map(|s| s.len())
+        .unwrap_or(0);
+    req_json["tools"] = Value::Array(compacted);
+
+    Some(ToolCompactionStats {
+        before_count,
+        after_count,
+        before_bytes,
+        after_bytes,
+    })
+}
 
 /// Converts an Ollama `POST /api/chat` payload into an OpenAI
 /// `/v1/chat/completions` request plus `(stream, optional_num_ctx)`.
@@ -496,5 +809,114 @@ mod tests {
         assert_eq!(lines[0]["message"]["thinking"], "plan");
         assert_eq!(lines[1]["message"]["content"], "Done.");
         assert_eq!(lines[2]["done"], true);
+    }
+
+    #[test]
+    fn compacts_and_prunes_home_assistant_tools_without_breaking_active_domains() {
+        let all_domains: Vec<Value> = KNOWN_HA_DOMAINS.iter().map(|&d| json!(d)).collect();
+        let all_colors: Vec<Value> = (0..60).map(|i| json!(format!("color_{i}"))).collect();
+        let mut req = json!({
+            "model": "qwen3.5-4b-q4_k_m",
+            "messages": [
+                {
+                    "role": "system",
+                    "content": "Exposed entities:\n- names: Kitchen Light\n  domain: light\n  areas: Kitchen\n- names: Porch Switch\n  domain: switch\n"
+                },
+                { "role": "user", "content": "How many lights are on?" }
+            ],
+            "tools": [
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "HassTurnOn",
+                        "description": "Turns on/opens/presses a device or entity. For locks, this performs a 'lock' action. Use for lights, switches, fans, and more.",
+                        "parameters": {
+                            "type": "object",
+                            "additionalProperties": false,
+                            "properties": {
+                                "name": { "type": "string", "description": "Very long description explaining what a name is in Home Assistant." },
+                                "domain": {
+                                    "type": "array",
+                                    "description": "List of domains to filter by.",
+                                    "items": { "type": "string", "enum": all_domains }
+                                }
+                            }
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "HassLightSet",
+                        "description": "Sets the brightness percentage or color of a light.",
+                        "parameters": {
+                            "type": "object",
+                            "properties": {
+                                "name": { "type": "string", "description": "Light name." },
+                                "color": { "type": "string", "enum": all_colors, "description": "CSS color name." }
+                            }
+                        }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "HassVacuumStart",
+                        "description": "Starts a vacuum cleaner.",
+                        "parameters": { "type": "object", "properties": { "name": { "type": "string" } } }
+                    }
+                },
+                {
+                    "type": "function",
+                    "function": {
+                        "name": "HassLawnMowerStartMowing",
+                        "description": "Starts a robotic lawn mower.",
+                        "parameters": { "type": "object", "properties": { "name": { "type": "string" } } }
+                    }
+                }
+            ]
+        });
+
+        let stats = compact_ha_request_tools(&mut req).expect("should compact HA tools");
+        assert_eq!(stats.before_count, 4);
+        assert_eq!(stats.after_count, 2, "vacuum & lawn_mower must be pruned");
+        assert!(
+            stats.after_bytes * 3 < stats.before_bytes,
+            "compaction should shrink payload substantially: {} -> {}",
+            stats.before_bytes,
+            stats.after_bytes
+        );
+
+        let tools = req["tools"].as_array().unwrap();
+        assert_eq!(tools[0]["function"]["name"], "HassTurnOn");
+        let domain_enum =
+            tools[0]["function"]["parameters"]["properties"]["domain"]["items"]["enum"]
+                .as_array()
+                .unwrap();
+        assert_eq!(domain_enum.len(), 2);
+        assert!(
+            tools[0]["function"]["parameters"]["properties"]["name"]
+                .get("description")
+                .is_none()
+        );
+
+        assert_eq!(tools[1]["function"]["name"], "HassLightSet");
+        // Giant 60-item color enum is dropped while type: string stays.
+        assert_eq!(
+            tools[1]["function"]["parameters"]["properties"]["color"]["type"],
+            "string"
+        );
+        assert!(
+            tools[1]["function"]["parameters"]["properties"]["color"]
+                .get("enum")
+                .is_none()
+        );
+
+        // Non-HA requests are untouched.
+        let mut non_ha = json!({
+            "messages": [{ "role": "user", "content": "hi" }],
+            "tools": [{ "type": "function", "function": { "name": "search_web", "parameters": {} } }]
+        });
+        assert!(compact_ha_request_tools(&mut non_ha).is_none());
     }
 }
