@@ -33,31 +33,33 @@ Run a **100% local, zero-cloud Home Assistant Assist stack** (LLM + smart-home t
 
 No USB stick is needed on a dedicated LAN server. USBuddy runs cleanly out of a regular folder (`/opt/usbuddy`) using the exact same verified directory layout and atomic upgrades.
 
-### 1. Run the LAN service installer on your Ubuntu / Linux box
+### 1. Run the interactive CLI wizard on your Ubuntu / Linux box
 
 ```sh
 curl -fsSL https://raw.githubusercontent.com/skullzarmy/USBuddy/main/contrib/linux-lan/install-ha-service.sh -o install-ha-service.sh
 sudo bash install-ha-service.sh
 ```
 
-What this script does automatically:
-1. Downloads the latest verified `usbuddy-linux-x64.tar.gz` (or `arm64`) release + `SHA256SUMS.txt` and checks SHA256.
-2. Auto-detects your GPU (**NVIDIA CUDA 12.8**, **AMD ROCm**, **Vulkan**, or **CPU** fallback) and installs the matching `llama.cpp` server + shared libraries into `/opt/usbuddy/versions/<ver>/bin/`.
-3. Downloads **Qwen 2.5 7B Instruct** (`qwen2.5-7b-instruct-q4_k_m`), **Whistle STT**, **Piper TTS**, and **Needle 3** (all SHA256 verified).
-4. Creates, enables, and starts `/etc/systemd/system/usbuddy-ha.service` with `--bind 0.0.0.0 --port 8765 --homeassistant --preload qwen2.5-7b-instruct-q4_k_m --ctx-tokens 24576 --kv-cache-type q8_0 --idle-timeout-secs 0`.
-5. Prints your server's LAN IP and confirms `http://127.0.0.1:8765/api/version` is healthy.
+What the wizard walks you through:
+1. **Hardware inspection:** detects your CPU, RAM, NVIDIA/AMD/Vulkan GPU + VRAM, and any mounted USBuddy stick (if a stick is plugged in, it offers to copy your already-downloaded models offline instead of re-downloading).
+2. **GPU backend selection:** pre-selects NVIDIA CUDA 12.8 (+ bundled `cudart`), AMD ROCm, Vulkan, or CPU for `llama.cpp`.
+3. **Interactive LLM picker (live `catalog.json`):** lists tool-capable models with real file sizes and `[fits VRAM]` / `[fits RAM]` tags for your machine — pick one or multiple models (comma-separated), browse all 28 catalog models, or skip to use drop-in `.gguf` files, then choose which model to preload on boot.
+4. **Voice & smart-home add-ons:** choose your Wyoming STT engine/model (Whistle, Whisper Base/Small/Large-v3-Turbo, Moonshine, SenseVoice, or skip), Wyoming TTS voice (Piper Lessac/Amy/Alba, Kokoro English/Multilingual, or skip), Needle 3 fast-path tool router, and optional System-1 decision models (`Laya`, `Liquid d1-omni`).
+5. **Service & verification:** sets up `/etc/systemd/system/usbuddy-ha.service`, optionally opens UFW ports, verifies `/api/version` and `/api/tags`, and prints your server's LAN IP and ready-to-paste Assist prompt.
 
-Useful options:
+For scripted / unattended installs, pass `--yes` with explicit flags:
 
 ```sh
-# Pick a different model, folder, or explicit GPU backend:
-sudo bash install-ha-service.sh \
+sudo bash install-ha-service.sh --yes \
   --dir /opt/usbuddy \
-  --model qwen3.5-9b-q4_k_m \
   --gpu cuda \
+  --models qwen3.5-9b-q4_k_m,qwen2.5-7b-instruct-q4_k_m \
+  --preload qwen3.5-9b-q4_k_m \
+  --stt whisper-small-en \
+  --tts kokoro-en-v0_19 \
   --ctx 24576
 
-# Check logs anytime:
+# Check live GPU backend and HA request logs anytime:
 journalctl -u usbuddy-ha -f
 ```
 
