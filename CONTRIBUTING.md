@@ -36,7 +36,7 @@ cargo build --release --workspace
 
 # Provision a scratch directory as a test drive
 DRIVE=/tmp/usbuddy-dev
-cargo run -p usbuddy-installer-cli -- drive init "$DRIVE" 0.1.5
+cargo run -p usbuddy-installer-cli -- drive init "$DRIVE" 0.1.15
 cp fixtures/catalog/official.catalog.json "$DRIVE/catalog.json"
 cargo run -p usbuddy-installer-cli -- engine install "$DRIVE" --target host
 cargo run -p usbuddy-installer-cli -- install-runtime "$DRIVE"
@@ -113,7 +113,7 @@ npm --prefix site run build
 
 ### Version bumps and releases
 
-If your PR changes runtime behavior or drive layout, bump `[workspace.package] version` in the root `Cargo.toml` in the same commit. Because drives key binaries under `versions/{ver}/` and flip `current.json`, reusing an already-released version overwrites the active tree instead of staging a rollback-safe upgrade.
+If your PR changes runtime behavior or drive layout, bump `[workspace.package] version` in the root `Cargo.toml` and `version` in `usbuddy-addon/config.yaml` in lockstep in the same commit. Because drives key binaries under `versions/{ver}/` and flip `current.json`, reusing an already-released version overwrites the active tree instead of staging a rollback-safe upgrade.
 
 Verify locally with:
 
