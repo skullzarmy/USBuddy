@@ -123,9 +123,13 @@ function rolePillClass(role: string): string {
     </p>
 
     <div class="catalog-bar">
-      <div class="tab-group">
+      <div class="tab-group" role="tablist" aria-label="Catalog categories">
         <button
+          id="cat-tab-llm"
           type="button"
+          role="tab"
+          :aria-selected="activeTab === 'llm'"
+          aria-controls="cat-panel-llm"
           class="cat-tab"
           :class="{ active: activeTab === 'llm' }"
           @click="activeTab = 'llm'"
@@ -133,7 +137,11 @@ function rolePillClass(role: string): string {
           Language Models ({{ llms.length }})
         </button>
         <button
+          id="cat-tab-voice"
           type="button"
+          role="tab"
+          :aria-selected="activeTab === 'voice'"
+          aria-controls="cat-panel-voice"
           class="cat-tab"
           :class="{ active: activeTab === 'voice' }"
           @click="activeTab = 'voice'"
@@ -142,42 +150,55 @@ function rolePillClass(role: string): string {
         </button>
       </div>
 
-      <input
-        v-model="search"
-        type="search"
-        class="cat-search"
-        placeholder="Filter by model name, capability, or license..."
-      />
+      <div class="search-field">
+        <label for="catalog-search" class="usb-sr-only">Filter models by name, capability, or license</label>
+        <input
+          id="catalog-search"
+          v-model="search"
+          type="search"
+          class="cat-search"
+          placeholder="Filter by model name, capability, or license..."
+        />
+      </div>
     </div>
 
-    <div v-if="activeTab === 'llm'">
-      <div class="chip-row">
+    <div v-if="activeTab === 'llm'" id="cat-panel-llm" role="tabpanel" aria-labelledby="cat-tab-llm">
+      <div class="chip-row" role="group" aria-label="Language model filters">
         <button
           v-for="f in llmFilters"
           :key="f.id"
           type="button"
           class="filter-chip"
+          :aria-pressed="llmFilter === f.id"
           :class="{ active: llmFilter === f.id }"
           @click="llmFilter = f.id"
         >
           {{ f.label }}
         </button>
-        <span class="count-label">Showing {{ filteredLlms.length }} of {{ llms.length }}</span>
+        <span class="count-label" aria-live="polite">Showing {{ filteredLlms.length }} of {{ llms.length }}</span>
       </div>
 
-      <div class="table-scroll">
-        <table class="cat-table">
+      <div
+        class="table-scroll"
+        tabindex="0"
+        role="region"
+        aria-labelledby="llm-table-caption"
+      >
+        <table class="cat-table llm-table">
+          <caption id="llm-table-caption" class="usb-sr-only">
+            USBuddy language model catalog
+          </caption>
           <thead>
             <tr>
-              <th>Model</th>
-              <th>Capabilities</th>
-              <th>Total Size</th>
-              <th>License</th>
+              <th scope="col">Model</th>
+              <th scope="col">Capabilities</th>
+              <th scope="col">Total Size</th>
+              <th scope="col">License</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="m in filteredLlms" :key="m.id">
-              <td>
+              <th scope="row" class="cell-primary">
                 <div class="model-name">
                   <a v-if="m.source_url" :href="m.source_url" target="_blank" rel="noopener">
                     {{ m.display_name }}
@@ -191,8 +212,8 @@ function rolePillClass(role: string): string {
                   </span>
                   <span v-if="m.gated" class="usb-pill usb-pill-amber gated-tag">HF token</span>
                 </div>
-              </td>
-              <td>
+              </th>
+              <td data-label="Capabilities">
                 <div class="cap-list">
                   <span
                     v-if="m.profile !== 'aligned' && m.profile !== 'code'"
@@ -221,10 +242,22 @@ function rolePillClass(role: string): string {
                   <span v-if="m.capabilities.includes('reasoning')" class="usb-pill usb-pill-muted">
                     reasoning
                   </span>
+                  <span
+                    v-if="
+                      m.profile === 'aligned' &&
+                      !m.has_mmproj &&
+                      !m.capabilities.some((c) =>
+                        ['systemone', 'vision', 'audio', 'code', 'reasoning'].includes(c),
+                      )
+                    "
+                    class="usb-pill usb-pill-muted"
+                  >
+                    general
+                  </span>
                 </div>
               </td>
-              <td class="num-col">{{ formatBytes(m.total_size_bytes) }}</td>
-              <td>
+              <td data-label="Total Size" class="num-col">{{ formatBytes(m.total_size_bytes) }}</td>
+              <td data-label="License">
                 <span class="license-txt">{{ m.license_spdx }}</span>
               </td>
             </tr>
@@ -233,35 +266,44 @@ function rolePillClass(role: string): string {
       </div>
     </div>
 
-    <div v-else>
-      <div class="chip-row">
+    <div v-else id="cat-panel-voice" role="tabpanel" aria-labelledby="cat-tab-voice">
+      <div class="chip-row" role="group" aria-label="Voice pack filters">
         <button
           v-for="f in voiceFilters"
           :key="f.id"
           type="button"
           class="filter-chip"
+          :aria-pressed="voiceFilter === f.id"
           :class="{ active: voiceFilter === f.id }"
           @click="voiceFilter = f.id"
         >
           {{ f.label }}
         </button>
-        <span class="count-label">Showing {{ filteredVoices.length }} of {{ voices.length }}</span>
+        <span class="count-label" aria-live="polite">Showing {{ filteredVoices.length }} of {{ voices.length }}</span>
       </div>
 
-      <div class="table-scroll">
-        <table class="cat-table">
+      <div
+        class="table-scroll"
+        tabindex="0"
+        role="region"
+        aria-labelledby="voice-table-caption"
+      >
+        <table class="cat-table voice-table">
+          <caption id="voice-table-caption" class="usb-sr-only">
+            USBuddy voice and tool pack catalog
+          </caption>
           <thead>
             <tr>
-              <th>Pack</th>
-              <th>Role</th>
-              <th>Engine</th>
-              <th>Size</th>
-              <th>License</th>
+              <th scope="col">Pack</th>
+              <th scope="col">Role</th>
+              <th scope="col">Engine</th>
+              <th scope="col">Size</th>
+              <th scope="col">License</th>
             </tr>
           </thead>
           <tbody>
             <tr v-for="v in filteredVoices" :key="v.id">
-              <td>
+              <th scope="row" class="cell-primary">
                 <div class="model-name">
                   <a v-if="v.url" :href="v.url" target="_blank" rel="noopener">
                     {{ v.display_name }}
@@ -269,15 +311,15 @@ function rolePillClass(role: string): string {
                   <span v-else>{{ v.display_name }}</span>
                 </div>
                 <div class="voice-summary">{{ v.summary }}</div>
-              </td>
-              <td>
+              </th>
+              <td data-label="Role">
                 <span class="usb-pill" :class="rolePillClass(v.role)">{{ v.role }}</span>
               </td>
-              <td class="engine-col">
+              <td data-label="Engine" class="engine-col">
                 <code>{{ v.engine }}</code>
               </td>
-              <td class="num-col">{{ formatBytes(v.size_bytes) }}</td>
-              <td>
+              <td data-label="Size" class="num-col">{{ formatBytes(v.size_bytes) }}</td>
+              <td data-label="License">
                 <span class="license-txt">{{ v.license }}</span>
               </td>
             </tr>
@@ -291,6 +333,7 @@ function rolePillClass(role: string): string {
 <style scoped>
 .catalog-wrap {
   margin-top: 16px;
+  container: catalog / inline-size;
 }
 
 .catalog-source-note {
@@ -305,15 +348,17 @@ function rolePillClass(role: string): string {
   align-items: center;
   justify-content: space-between;
   gap: 12px;
-  margin-bottom: 12px;
+  margin-bottom: 14px;
 }
 
 .tab-group {
-  display: inline-flex;
-  gap: 6px;
+  display: flex;
+  flex-wrap: wrap;
+  gap: 8px;
 }
 
 .cat-tab {
+  min-block-size: var(--usb-target-min, 40px);
   padding: 8px 14px;
   border-radius: 8px;
   border: 1px solid var(--vp-c-border);
@@ -324,26 +369,41 @@ function rolePillClass(role: string): string {
   cursor: pointer;
 }
 
-.cat-tab.active {
-  background: rgba(91, 140, 255, 0.14);
+.cat-tab:hover {
   border-color: var(--vp-c-brand-1);
   color: var(--vp-c-text-1);
 }
 
-.cat-search {
-  min-width: 260px;
-  flex: 1 1 260px;
+.cat-tab.active {
+  background: var(--vp-c-brand-soft);
+  border-color: var(--vp-c-brand-1);
+  color: var(--vp-c-text-1);
+}
+
+.search-field {
+  flex: 1 1 240px;
   max-width: 360px;
+  min-width: 0;
+}
+
+.cat-search {
+  width: 100%;
+  min-block-size: var(--usb-target-min, 40px);
   padding: 8px 12px;
   border-radius: 8px;
   border: 1px solid var(--vp-c-border);
   background: var(--vp-c-bg-soft);
   color: var(--vp-c-text-1);
-  font-size: 0.88rem;
+  font-size: 0.9rem;
 }
 
-.cat-search:focus {
-  outline: none;
+.cat-search::placeholder {
+  color: var(--vp-c-text-3);
+}
+
+.cat-search:focus-visible {
+  outline: 2px solid var(--vp-c-brand-1);
+  outline-offset: 2px;
   border-color: var(--vp-c-brand-1);
 }
 
@@ -351,83 +411,111 @@ function rolePillClass(role: string): string {
   display: flex;
   flex-wrap: wrap;
   align-items: center;
-  gap: 7px;
-  margin-bottom: 14px;
+  gap: 8px;
+  margin-bottom: 16px;
 }
 
 .filter-chip {
-  padding: 4px 11px;
+  min-block-size: var(--usb-target-min, 36px);
+  padding: 6px 12px;
   border-radius: 999px;
   border: 1px solid var(--vp-c-border);
   background: var(--vp-c-bg-soft);
   color: var(--vp-c-text-2);
-  font-size: 0.8rem;
-  font-weight: 500;
+  font-size: 0.82rem;
+  font-weight: 600;
   cursor: pointer;
 }
 
+.filter-chip:hover {
+  border-color: var(--vp-c-brand-1);
+  color: var(--vp-c-text-1);
+}
+
 .filter-chip.active {
-  background: rgba(91, 140, 255, 0.14);
+  background: var(--vp-c-brand-soft);
   border-color: var(--vp-c-brand-1);
   color: var(--vp-c-brand-1);
 }
 
 .count-label {
   margin-left: auto;
-  font-size: 0.8rem;
+  font-size: 0.82rem;
   color: var(--vp-c-text-3);
 }
 
 .table-scroll {
   overflow-x: auto;
+  container: cat-table / inline-size;
 }
 
-.cat-table {
+.catalog-wrap .cat-table {
   width: 100%;
   border-collapse: collapse;
   display: table;
   margin: 0;
+  border: 0;
 }
 
-.cat-table th,
-.cat-table td {
+.catalog-wrap .cat-table tr,
+.catalog-wrap .cat-table tr:nth-child(2n) {
+  background-color: transparent;
+  border-top: 0;
+}
+
+.catalog-wrap .cat-table th,
+.catalog-wrap .cat-table td {
   padding: 12px 10px;
+  border: 0;
   border-bottom: 1px solid var(--vp-c-border);
   vertical-align: top;
   text-align: left;
+  background-color: transparent;
 }
 
-.cat-table th {
+.catalog-wrap .cat-table thead th {
   font-size: 0.78rem;
+  font-weight: 700;
   text-transform: uppercase;
   letter-spacing: 0.04em;
-  color: var(--vp-c-text-3);
-  background: var(--vp-c-bg-soft);
+  color: var(--vp-c-text-2);
+  background-color: var(--vp-c-bg-soft);
+}
+
+.cell-primary {
+  font-weight: 400;
+  background: transparent;
 }
 
 .model-name {
   font-weight: 600;
-  font-size: 0.92rem;
+  font-size: 0.94rem;
 }
 
 .model-name a {
   color: var(--vp-c-text-1);
-  text-decoration: none;
+  text-decoration: underline;
+  text-decoration-color: var(--vp-c-border);
+  text-underline-offset: 2px;
 }
 
 .model-name a:hover {
-  color: var(--vp-c-brand-2);
-  text-decoration: underline;
+  color: var(--vp-c-brand-1);
+  text-decoration-color: var(--vp-c-brand-1);
 }
 
 .model-id {
-  margin-top: 3px;
+  margin-top: 4px;
   display: flex;
   flex-wrap: wrap;
   align-items: center;
   gap: 6px;
   font-size: 0.78rem;
   color: var(--vp-c-text-3);
+}
+
+.model-id code {
+  overflow-wrap: anywhere;
 }
 
 .sidecar-note {
@@ -440,8 +528,8 @@ function rolePillClass(role: string): string {
 }
 
 .voice-summary {
-  margin-top: 3px;
-  font-size: 0.82rem;
+  margin-top: 4px;
+  font-size: 0.84rem;
   color: var(--vp-c-text-2);
   max-width: 52ch;
   line-height: 1.45;
@@ -450,7 +538,7 @@ function rolePillClass(role: string): string {
 .cap-list {
   display: flex;
   flex-wrap: wrap;
-  gap: 5px;
+  gap: 6px;
 }
 
 .engine-col code {
@@ -460,13 +548,101 @@ function rolePillClass(role: string): string {
 .num-col {
   white-space: nowrap;
   font-variant-numeric: tabular-nums;
-  font-size: 0.86rem;
+  font-size: 0.88rem;
   color: var(--vp-c-text-1);
 }
 
 .license-txt {
-  font-size: 0.82rem;
+  font-size: 0.84rem;
   color: var(--vp-c-text-2);
   white-space: nowrap;
+}
+
+@container catalog (inline-size < 640px) {
+  .tab-group {
+    width: 100%;
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .cat-tab {
+    font-size: 0.82rem;
+    padding: 8px 8px;
+    text-align: center;
+  }
+
+  .search-field {
+    flex: 1 1 100%;
+    max-width: none;
+  }
+
+  .count-label {
+    width: 100%;
+    margin-left: 0;
+  }
+}
+
+/* Stacked card table on narrow screens — zero horizontal scrolling */
+@container cat-table (inline-size < 640px) {
+  .catalog-wrap .cat-table,
+  .catalog-wrap .cat-table thead,
+  .catalog-wrap .cat-table tbody,
+  .catalog-wrap .cat-table tr,
+  .catalog-wrap .cat-table th,
+  .catalog-wrap .cat-table td {
+    display: block;
+    width: 100%;
+  }
+
+  .catalog-wrap .cat-table thead {
+    display: none;
+  }
+
+  .catalog-wrap .cat-table tr,
+  .catalog-wrap .cat-table tr:nth-child(2n) {
+    margin-bottom: 12px;
+    padding: 14px;
+    border: 1px solid var(--vp-c-border);
+    border-radius: 10px;
+    background-color: var(--vp-c-bg-soft);
+  }
+
+  .catalog-wrap .cat-table th.cell-primary {
+    padding: 0 0 10px;
+    border: 0;
+    border-bottom: 1px solid var(--vp-c-divider);
+    margin-bottom: 10px;
+    background-color: transparent;
+  }
+
+  .catalog-wrap .cat-table td {
+    display: flex;
+    align-items: flex-start;
+    justify-content: space-between;
+    gap: 12px;
+    padding: 5px 0;
+    border: 0;
+    background-color: transparent;
+  }
+
+  .catalog-wrap .cat-table td::before {
+    content: attr(data-label);
+    font-size: 0.74rem;
+    font-weight: 700;
+    text-transform: uppercase;
+    letter-spacing: 0.04em;
+    color: var(--vp-c-text-3);
+    flex: 0 0 auto;
+    padding-top: 2px;
+  }
+
+  .cap-list {
+    justify-content: flex-end;
+  }
+
+  .license-txt {
+    white-space: normal;
+    text-align: right;
+  }
 }
 </style>
