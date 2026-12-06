@@ -100,27 +100,55 @@ const profiles: StickProfile[] = [
 
 const selectedId = ref<string>('chat');
 const active = computed(() => profiles.find((p) => p.id === selectedId.value) ?? profiles[0]);
+
+function onTabKeydown(event: KeyboardEvent, index: number) {
+  let next = index;
+  if (event.key === 'ArrowRight' || event.key === 'ArrowDown') {
+    next = (index + 1) % profiles.length;
+  } else if (event.key === 'ArrowLeft' || event.key === 'ArrowUp') {
+    next = (index - 1 + profiles.length) % profiles.length;
+  } else if (event.key === 'Home') {
+    next = 0;
+  } else if (event.key === 'End') {
+    next = profiles.length - 1;
+  } else {
+    return;
+  }
+  event.preventDefault();
+  selectedId.value = profiles[next].id;
+  const tabEl = document.getElementById(`chooser-tab-${profiles[next].id}`);
+  tabEl?.focus();
+}
 </script>
 
 <template>
   <div class="chooser-wrap">
-    <div class="chooser-tabs" role="tablist" aria-label="Choose your USBuddy stick">
+    <div class="chooser-tabs" role="tablist" aria-label="Choose your USBuddy setup">
       <button
-        v-for="p in profiles"
+        v-for="(p, idx) in profiles"
+        :id="`chooser-tab-${p.id}`"
         :key="p.id"
         type="button"
         role="tab"
         :aria-selected="selectedId === p.id"
+        :aria-controls="`chooser-panel-${p.id}`"
+        :tabindex="selectedId === p.id ? 0 : -1"
         class="chooser-tab"
         :class="{ active: selectedId === p.id }"
         @click="selectedId = p.id"
+        @keydown="onTabKeydown($event, idx)"
       >
         <span>{{ p.label }}</span>
         <span v-if="p.badge" class="usb-pill usb-pill-amber tab-badge">{{ p.badge }}</span>
       </button>
     </div>
 
-    <div class="chooser-panel" role="tabpanel">
+    <div
+      :id="`chooser-panel-${active.id}`"
+      class="chooser-panel"
+      role="tabpanel"
+      :aria-labelledby="`chooser-tab-${active.id}`"
+    >
       <div class="panel-top">
         <div class="panel-heading">
           <h3>{{ active.label }}</h3>
@@ -135,7 +163,7 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
           <span class="meta-val">{{ active.hardware }}</span>
         </div>
         <div>
-          <span class="meta-key">Recommended stick</span>
+          <span class="meta-key">Recommended storage</span>
           <span class="meta-val">{{ active.driveSize }}</span>
         </div>
       </div>
@@ -184,6 +212,7 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
 <style scoped>
 .chooser-wrap {
   margin-top: 12px;
+  container: chooser / inline-size;
 }
 
 .chooser-tabs {
@@ -196,8 +225,10 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
 .chooser-tab {
   display: inline-flex;
   align-items: center;
+  justify-content: center;
   gap: 8px;
-  padding: 9px 14px;
+  min-block-size: var(--usb-target-min, 40px);
+  padding: 8px 14px;
   border-radius: 9px;
   border: 1px solid var(--vp-c-border);
   background: var(--vp-c-bg-soft);
@@ -214,7 +245,7 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
 }
 
 .chooser-tab.active {
-  background: rgba(91, 140, 255, 0.14);
+  background: var(--vp-c-brand-soft);
   border-color: var(--vp-c-brand-1);
   color: var(--vp-c-text-1);
 }
@@ -229,6 +260,7 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
   border: 1px solid var(--vp-c-border);
   border-radius: 14px;
   padding: 24px;
+  min-width: 0;
 }
 
 .panel-top {
@@ -241,7 +273,7 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
 }
 
 .panel-heading {
-  flex: 1 1 320px;
+  flex: 1 1 260px;
   min-width: 0;
 }
 
@@ -249,21 +281,25 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
   margin: 0 0 4px;
   font-size: 1.2rem;
   font-weight: 700;
+  color: var(--vp-c-text-1);
 }
 
 .panel-headline {
   margin: 0;
   color: var(--vp-c-text-2);
   font-size: 0.95rem;
+  line-height: 1.5;
 }
 
 .panel-link {
   display: inline-flex;
   align-items: center;
-  padding: 8px 14px;
+  justify-content: center;
+  min-block-size: var(--usb-target-min, 40px);
+  padding: 8px 16px;
   border-radius: 8px;
-  background: var(--vp-c-brand-1);
-  color: #fff !important;
+  background: var(--vp-button-brand-bg);
+  color: var(--vp-button-brand-text) !important;
   font-size: 0.87rem;
   font-weight: 600;
   text-decoration: none;
@@ -271,12 +307,12 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
 }
 
 .panel-link:hover {
-  background: var(--vp-c-brand-3);
+  background: var(--vp-button-brand-hover-bg);
 }
 
 .meta-strip {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(240px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(240px, 100%), 1fr));
   gap: 12px;
   padding: 12px 14px;
   border-radius: 9px;
@@ -288,6 +324,7 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
 .meta-key {
   display: block;
   font-size: 0.74rem;
+  font-weight: 600;
   text-transform: uppercase;
   letter-spacing: 0.04em;
   color: var(--vp-c-text-3);
@@ -297,11 +334,12 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
 .meta-val {
   font-size: 0.88rem;
   color: var(--vp-c-text-1);
+  line-height: 1.45;
 }
 
 .recipe-cols {
   display: grid;
-  grid-template-columns: repeat(auto-fit, minmax(280px, 1fr));
+  grid-template-columns: repeat(auto-fit, minmax(min(280px, 100%), 1fr));
   gap: 14px;
   margin-bottom: 16px;
 }
@@ -311,14 +349,17 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
   border: 1px solid var(--vp-c-border);
   border-radius: 10px;
   padding: 14px 16px;
+  min-width: 0;
 }
 
 .recipe-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: center;
   gap: 8px;
   font-size: 0.86rem;
   font-weight: 600;
+  color: var(--vp-c-text-1);
   margin-bottom: 10px;
 }
 
@@ -331,7 +372,7 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
 }
 
 .recipe-box li + li {
-  margin-top: 5px;
+  margin-top: 6px;
 }
 
 .launch-bar {
@@ -339,10 +380,11 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
   flex-wrap: wrap;
   align-items: center;
   gap: 10px;
-  padding: 10px 14px;
+  padding: 12px 14px;
   border-radius: 9px;
   background: var(--vp-c-bg);
   border: 1px solid var(--vp-c-border);
+  min-width: 0;
 }
 
 .launch-bar .meta-key {
@@ -350,10 +392,13 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
 }
 
 .launch-bar code {
-  font-size: 0.85rem;
-  color: var(--vp-c-brand-2);
+  font-size: 0.84rem;
+  color: var(--usb-code-fg);
   background: transparent;
   padding: 0;
+  overflow-wrap: anywhere;
+  min-width: 0;
+  flex: 1 1 200px;
 }
 
 .ha-my-btn {
@@ -363,7 +408,38 @@ const active = computed(() => profiles.find((p) => p.id === selectedId.value) ??
 }
 
 .ha-my-btn img {
-  height: 30px;
+  height: 32px;
+  max-width: 100%;
   display: block;
+}
+
+@container chooser (inline-size < 560px) {
+  .chooser-tabs {
+    display: grid;
+    grid-template-columns: repeat(2, minmax(0, 1fr));
+  }
+
+  .chooser-tab {
+    flex-wrap: wrap;
+    padding: 10px 10px;
+    font-size: 0.84rem;
+    text-align: center;
+    gap: 4px;
+  }
+
+  .chooser-panel {
+    padding: 16px;
+    border-radius: 12px;
+  }
+
+  .panel-link {
+    width: 100%;
+    white-space: normal;
+    text-align: center;
+  }
+
+  .ha-my-btn {
+    margin-left: 0;
+  }
 }
 </style>
