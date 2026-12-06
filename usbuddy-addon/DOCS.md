@@ -1,11 +1,13 @@
 # USBuddy Local AI
 
-Run local LLMs, fast smart-home tool routing, and pure-Rust Wyoming speech-to-text / text-to-speech directly off a mounted USBuddy drive inside Home Assistant OS. No cloud accounts, no Python voice containers, and no HACS custom components are required for core Assist.
+Run pure-Rust local Wyoming speech-to-text / text-to-speech (and optionally local LLMs) directly off a mounted USBuddy drive inside Home Assistant OS. No cloud accounts, no Python voice containers, and no HACS custom components are required for core Assist.
 
-> **Hardware recommendation:** Home Assistant's **Control Home Assistant** Assist API sends ~12,000 to 15,000 tokens of tool schemas and exposed entities per prompt. For responsive voice/chat latency, we strongly recommend running USBuddy as a **Linux LAN service on a GPU-equipped Ubuntu/Linux host** (installed in a local folder like `/opt/usbuddy`, no USB stick required) instead of on an underpowered SBC CPU. This HAOS add-on is best suited for **x86-64 HAOS Mini PCs (16 GB+)** or lightweight **8 GB Raspberry Pi 5** setups. **Raspberry Pi 4 is not supported** for Assist LLM inference.
+> **Choose the right tier for your hardware:**
+> - **On-device HAOS Voice Host (STT + TTS only — recommended for this add-on):** Runs Whistle/Whisper STT (`:10300`) and Piper/Kokoro TTS (`:10200`) cleanly on Raspberry Pi 4/5, HA Green, or x86-64 Mini PCs alongside Home Assistant's built-in **~50 ms Assist engine**. No LLM needed.
+> - **Full Local LLM + Voice (Discrete GPU or Apple Silicon LAN box):** Home Assistant Assist tool calling on CPU-only hardware typically takes **15-60s+ per turn** due to RAM bandwidth. For responsive 1-3s LLM fallback turns, run USBuddy on an Ubuntu/Linux box with a discrete NVIDIA/AMD GPU (`install-ha-service.sh`) or an Apple Silicon Mac on your LAN, and point HA at `http://<lan-ip>:8765`. (You can still drop any `.gguf` into `models/` and run CPU inference inside this add-on if you want to test it — we warn upfront, we never block you.)
 
 - **Documentation site:** https://skullzarmy.github.io/USBuddy/
-- **Full Home Assistant guide (including Ubuntu/Linux LAN GPU installer):** https://skullzarmy.github.io/USBuddy/docs/home-assistant
+- **Full Home Assistant guide (Voice-Only vs GPU LAN server):** https://skullzarmy.github.io/USBuddy/docs/home-assistant
 - **Model & Voice catalog:** https://skullzarmy.github.io/USBuddy/catalog
 - **Getting Started:** https://skullzarmy.github.io/USBuddy/docs/getting-started
 
@@ -15,9 +17,9 @@ Run local LLMs, fast smart-home tool routing, and pure-Rust Wyoming speech-to-te
 
 | Port | Protocol | What it serves |
 | --- | --- | --- |
-| `8765` | HTTP (Ollama + OpenAI + System-1) | Home Assistant native Ollama API (`/api/tags`, `/api/ps`, `/api/show`, `/api/chat`, `/api/generate`, `/api/version`), OpenAI `/v1/*`, Needle 3 fast-path tool router, and System-1 decision API (`/api/systemone`, `/v1/systemone`). |
 | `10300` | Wyoming TCP (STT) | Speech-to-text using Whistle (16.9 MB via `libcactus`, supports room/device keyword biasing), `whisper.cpp`, or `sherpa-onnx` (Moonshine / SenseVoice), depending on what is installed on your drive. |
 | `10200` | Wyoming TCP (TTS) | Text-to-speech using Piper neural ONNX voices or Kokoro (via `sherpa-onnx`), depending on what is installed on your drive. |
+| `8765` | HTTP (Ollama + OpenAI + System-1) | Optional local LLM Ollama API (`/api/tags`, `/api/ps`, `/api/show`, `/api/chat`, `/api/generate`, `/api/version`), OpenAI `/v1/*`, and System-1 decision API (`/api/systemone`, `/v1/systemone`). |
 
 ---
 
@@ -25,37 +27,35 @@ Run local LLMs, fast smart-home tool routing, and pure-Rust Wyoming speech-to-te
 
 Before plugging the drive into Home Assistant, make sure it contains the Linux binary matching your Home Assistant host architecture:
 
-- **x86-64 Mini PC / Intel NUC / VM (Recommended for HAOS add-on):** `linux-x64`
-- **Raspberry Pi 5 (8 GB, lightweight / experimental):** `linux-arm64`
+- **x86-64 Mini PC / Intel NUC / VM:** `linux-x64`
+- **Raspberry Pi 4 / Pi 5 / ARM64 HAOS:** `linux-arm64`
 
-In the **USBuddy Installer GUI**, choose **Home Assistant** in **Guided Mode**, or prepare the drive from the CLI:
+In the **USBuddy Installer GUI**, choose **Home Assistant** in **Guided Mode**, or prepare a Voice-Only drive from the CLI:
 
 ```sh
-# Replace /Volumes/USBUDDY with your drive path and linux-x64 with linux-arm64 on Pi 5
+# Replace /Volumes/USBUDDY with your drive path and linux-arm64 with linux-x64 on x86-64
 usbuddy-installer-cli profile set /Volumes/USBUDDY home-assistant
-usbuddy-installer-cli engine install /Volumes/USBUDDY linux-x64
-usbuddy-installer-cli install-runtime /Volumes/USBUDDY --from-release --target linux-x64
+usbuddy-installer-cli install-runtime /Volumes/USBUDDY --from-release --target linux-arm64
 
-# Pick a model sized for your HA host's RAM (see sizing table below)
-usbuddy-installer-cli model download /Volumes/USBUDDY qwen2.5-7b-instruct-q4_k_m
-
-# Optional: local voice + fast smart-home tool router
-usbuddy-installer-cli voice install-engine /Volumes/USBUDDY whistle --target linux-x64
-usbuddy-installer-cli voice install-engine /Volumes/USBUDDY piper --target linux-x64
+# Local Wyoming STT + TTS (works cleanly on Pi 4/5 and x86-64 HAOS)
+usbuddy-installer-cli voice install-engine /Volumes/USBUDDY whistle --target linux-arm64
+usbuddy-installer-cli voice install-engine /Volumes/USBUDDY piper --target linux-arm64
 usbuddy-installer-cli voice download /Volumes/USBUDDY whistle-multilingual
-usbuddy-installer-cli voice download /Volumes/USBUDDY needle3
 usbuddy-installer-cli voice download /Volumes/USBUDDY piper-en-us-lessac-medium
+
+# Optional (slow on CPU-only HAOS; recommended on GPU/Apple Silicon LAN hosts instead):
+# usbuddy-installer-cli engine install /Volumes/USBUDDY linux-x64
+# usbuddy-installer-cli model download /Volumes/USBUDDY qwen3.5-4b-q4_k_m
 ```
 
-### Model sizing by Home Assistant hardware
+### Hardware & tier guide
 
-| Host hardware | RAM | Recommended LLM | Notes |
-| --- | --- | --- | --- |
-| **Linux / GPU LAN box (Recommended)** | 16–32+ GB + GPU | `qwen2.5-7b-instruct-q4_k_m` or `qwen3.5-9b-q4_k_m` | Best experience: install into `/opt/usbuddy` with `install-ha-service.sh` (CUDA / Vulkan / ROCm) and point HA at `http://<lan-ip>:8765`. |
-| **x86-64 Mini PC / HAOS VM** | 16–32 GB | `qwen2.5-7b-instruct-q4_k_m` or `qwen3.5-4b-q4_k_m` | Use `context_length: 24576` and `kv_cache_type: "q8_0"`. |
-| **Raspberry Pi 5 (8 GB)** | 8 GB | `qwen3.5-4b-q4_k_m` or `qwen3.5-2b-q4_k_m` | Lightweight/experimental on CPU; keep **Prefer handling commands locally** ON in Assist. |
-
-> **Not supported:** Raspberry Pi 4 (4 GB / ARM Cortex-A72 CPU) is too slow to evaluate Home Assistant's ~15k-token Assist tool prompts in real time. Run USBuddy on a GPU-equipped LAN box instead and keep Home Assistant on your Pi.
+| Host hardware | Recommended setup | Notes |
+| --- | --- | --- |
+| **Linux / GPU LAN box (Recommended for LLM)** | Full LLM + Voice (`qwen3.5-9b`, `qwen2.5-7b`, or `gemma-4-12b`) | Install into `/opt/usbuddy` with `install-ha-service.sh` (CUDA / ROCm / discrete Vulkan) and point HA at `http://<lan-ip>:8765`. |
+| **Apple Silicon Mac / Windows GPU PC on LAN** | Full LLM + Voice (`qwen3.5-9b`, `qwen2.5-7b`, or `gemma-4-12b`) | Run `usbuddy-runtime serve --bind 0.0.0.0 --homeassistant --headless` and point HA at your LAN IP. |
+| **HAOS Add-on (Pi 4/5, HA Green, x86 Mini PC)** | **Voice-Only (Whistle STT + Piper TTS)** | Pair with Home Assistant's built-in ~50 ms Assist engine. Leave `preload_model: "none"` when no LLM is installed. |
+| **CPU-Only LLM (Opt-in / Experimental)** | Any GGUF (`2B-4B` least slow) | Expect 15-60s+ per turn on CPU. Keep **Prefer handling commands locally** ON in Assist. |
 
 ---
 

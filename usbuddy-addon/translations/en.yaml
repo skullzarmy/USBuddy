@@ -7,9 +7,10 @@ configuration:
   preload_model:
     name: Preload Model on Startup
     description: >-
-      Model to load into RAM on boot so the first voice command is instant. Use
-      "auto" for the first model on the stick, a specific model ID, or "none" to
-      load lazily on first request.
+      Optional LLM to load into RAM on boot (use "none" for Voice-Only STT/TTS
+      mode, "auto" to load the first GGUF on the drive, or a specific model ID).
+      Note: CPU-only LLM Assist is typically slow (15-60s+ per turn); use a GPU
+      or Apple Silicon LAN host for responsive local LLM inference.
   context_length:
     name: Context Window (Tokens)
     description: >-

@@ -258,10 +258,12 @@ pub struct VoicePrefs {
     /// entity/room names).
     #[serde(default)]
     pub whistle_keywords: Vec<String>,
-    /// When true and `needle3` is installed, Home Assistant `/api/chat` turns
-    /// with `tools` hit Needle 3 first (~30 ms on CPU) and fall back to
-    /// `llama-server` on low confidence or refusal.
-    #[serde(default = "default_true")]
+    /// Opt-in experimental fast-path: when true and `needle3` is installed,
+    /// Home Assistant `/api/chat` turns with `tools` try Needle 3 before
+    /// falling back to `llama-server`. Defaults to `false` (HA's built-in
+    /// "Prefer handling commands locally" matcher handles standard intents
+    /// in ~50 ms without extra prefill overhead).
+    #[serde(default)]
     pub needle_fast_path: bool,
     /// Minimum calibrated Needle 3 confidence (`0.0..=1.0`) required to short-circuit
     /// a Home Assistant tool call instead of escalating to `llama-server`.
@@ -280,10 +282,6 @@ fn default_tts_port() -> u16 {
     DEFAULT_WYOMING_TTS_PORT
 }
 
-fn default_true() -> bool {
-    true
-}
-
 fn default_needle_confidence() -> f32 {
     0.65
 }
@@ -297,7 +295,7 @@ impl Default for VoicePrefs {
             wyoming_stt_port: DEFAULT_WYOMING_STT_PORT,
             wyoming_tts_port: DEFAULT_WYOMING_TTS_PORT,
             whistle_keywords: Vec::new(),
-            needle_fast_path: true,
+            needle_fast_path: false,
             needle_min_confidence: 0.65,
             needle_reply_mode: NeedleReplyMode::ChatLlm,
         }
