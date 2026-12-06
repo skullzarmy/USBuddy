@@ -2,7 +2,6 @@
 import { ref, computed } from 'vue';
 import modelsData from '../../../.generated/models.json';
 import voiceData from '../../../.generated/voice.json';
-import siteMeta from '../../../.generated/site-meta.json';
 
 interface LlmModel {
   id: string;
@@ -116,12 +115,6 @@ function rolePillClass(role: string): string {
 
 <template>
   <div class="catalog-wrap">
-    <p class="catalog-source-note">
-      Generated automatically at build time from
-      <code>fixtures/catalog/official.catalog.json</code> ({{ siteMeta.model_count }} LLMs) and
-      <code>crates/usbuddy-core/src/voice.rs</code> ({{ siteMeta.voice_model_count }} voice and tool packs).
-    </p>
-
     <div class="catalog-bar">
       <div class="tab-group" role="tablist" aria-label="Catalog categories">
         <button
@@ -334,12 +327,6 @@ function rolePillClass(role: string): string {
 .catalog-wrap {
   margin-top: 16px;
   container: catalog / inline-size;
-}
-
-.catalog-source-note {
-  color: var(--vp-c-text-2);
-  font-size: 0.9rem;
-  margin: 0 0 18px;
 }
 
 .catalog-bar {

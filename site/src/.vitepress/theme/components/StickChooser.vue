@@ -20,81 +20,81 @@ const profiles: StickProfile[] = [
   {
     id: 'chat',
     label: 'Chat on the Go',
-    headline: 'Private browser chat on any borrowed or air-gapped computer.',
-    hardware: '16 GB laptop (8 GB works with 4B models; Metal, CUDA, Vulkan, or CPU)',
+    headline: 'Private browser chat on any Mac, Linux, or Windows machine.',
+    hardware: '16 GB laptop (8 GB with 4B models; Metal, CUDA, Vulkan, or CPU)',
     driveSize: '16 GB+ exFAT USB 3.2 stick',
     required: [
-      'llama.cpp engine + portable usbuddy-runtime binary',
-      'Primary chat LLM (Qwen 3.5 9B with vision, Gemma 4 12B, or Qwen 3.5 4B)',
+      'llama.cpp + usbuddy-runtime',
+      'Qwen 3.5 9B (vision), Gemma 4 12B, or Qwen 3.5 4B',
     ],
     optional: [
-      'Whistle STT (16.9 MB) for local browser microphone dictation',
-      'Argon2id + XChaCha20 encrypted vault for saved chats',
-      'Offline Kiwix .zim knowledge packs (Wikipedia, WikiMed, DevDocs)',
-      'Any custom or uncensored .gguf dropped into models/',
+      'Whistle STT (17 MB) for local mic dictation',
+      'Argon2id + XChaCha20 encrypted vault',
+      'Offline Kiwix .zim packs (Wikipedia, WikiMed, DevDocs)',
+      'Drop-in custom .gguf weights',
     ],
-    launchCmd: 'Double-click USBuddy.command (macOS), USBuddy.bat (Windows), or ./USBuddy.sh (Linux)',
+    launchCmd: 'USBuddy.command (macOS) · USBuddy.bat (Windows) · ./USBuddy.sh (Linux)',
     docPath: '/docs/chat-on-the-go',
-    docLabel: 'Read the Chat on the Go guide',
+    docLabel: 'Chat guide',
   },
   {
     id: 'ha',
     label: 'Home Assistant',
     badge: 'Experimental',
-    headline: 'Two local options: lightweight Wyoming STT/TTS voice host on any box, or full GPU LLM + voice over LAN.',
-    hardware: 'Voice-Only (STT + TTS): any HAOS box (Pi 4/5, HA Green, Mini PC) or old LAN PC. Full LLM + Voice: discrete GPU (8+ GB VRAM) or Apple Silicon Mac (16+ GB).',
-    driveSize: 'Local folder (/opt/usbuddy, no USB stick required) or 32 GB+ USB-C drive',
+    headline: 'Local Wyoming STT/TTS anywhere, or GPU-backed Assist LLM over LAN.',
+    hardware: 'Voice only: HAOS (Pi 4/5, Mini PC) or any LAN PC · LLM + Voice: discrete GPU (8+ GB VRAM) or Apple Silicon (16+ GB)',
+    driveSize: 'Local folder (/opt/usbuddy) or 32 GB+ USB-C stick',
     required: [
-      'usbuddy-runtime + Wyoming STT (Whistle 16 MiB, Whisper, or Moonshine) and TTS (Piper or Kokoro) for Voice-Only mode with HA built-in 50 ms Assist',
-      'For local LLM Assist: discrete GPU (CUDA / ROCm / discrete Vulkan) or Apple Silicon Mac + 7B-12B tool-calling model (CPU LLMs are warned against, never blocked)',
+      'Voice Host: usbuddy-runtime + Whistle/Whisper STT (:10300) + Piper/Kokoro TTS (:10200)',
+      'LLM Host: discrete GPU (CUDA / ROCm / Vulkan) or Apple Silicon + 7B-12B tool model (:8765)',
     ],
     optional: [
-      'Keep "Prefer handling commands locally" ON in HA Voice Assistants so standard commands stay at 50 ms while your GPU LLM handles complex fallback turns',
-      'System-1 decision models (Laya text or Liquid d1-omni camera/audio) via companion integration',
-      'Optional opt-in Needle 3 tool router (34 MiB, disabled by default)',
+      'Native HA Ollama + Wyoming integrations (zero HACS)',
+      'Laya / Liquid d1-omni System-1 automation decisions',
+      'Whistle room and entity keyword biasing',
     ],
     launchCmd: 'sudo bash contrib/linux-lan/install-ha-service.sh',
     docPath: '/docs/home-assistant',
-    docLabel: 'Read the Home Assistant guide',
+    docLabel: 'Home Assistant guide',
   },
   {
     id: 'editor',
-    label: 'Editor & Local MCP',
-    headline: 'Local coding assistant backend and zero-leak privacy tools for cloud agents.',
-    hardware: '16 to 32+ GB workstation (enable Q8_0 KV cache for 16k to 32k context)',
-    driveSize: '32 to 64 GB+ USB-C NVMe thumb drive',
+    label: 'Editor & MCP',
+    headline: 'Local OpenAI/Anthropic bridge for editors and stdio privacy MCP.',
+    hardware: '16-32+ GB workstation (Q8_0 KV cache for 16k-32k context)',
+    driveSize: '32-64 GB+ USB-C NVMe stick',
     required: [
-      'llama.cpp engine + usbuddy-runtime with Developer bridge toggled on',
-      'Coding model (Qwen 3 Coder 30B-A3B MoE, Devstral Small 2 24B, or Qwen 2.5 Coder 7B)',
+      'llama.cpp + usbuddy-runtime (Developer bridge on)',
+      'Qwen 3 Coder 30B-A3B, Devstral Small 2 24B, or Qwen 2.5 Coder 7B',
     ],
     optional: [
-      'OpenAI /v1 and Anthropic /v1/messages bearer-token loopback endpoints on 127.0.0.1:8765',
-      'Stdio MCP server (summarize_locally, redact_locally, classify_locally) for Claude Code or Copilot',
-      'Unpacked Manifest V3 browser side panel extension (activeTab only)',
+      'Token-gated /v1 and /v1/messages on 127.0.0.1:8765',
+      'Stdio MCP: summarize_locally, redact_locally, classify_locally',
+      'Manifest V3 browser side panel extension',
     ],
     launchCmd: 'usbuddy-runtime mcp --drive /Volumes/USBUDDY',
     docPath: '/docs/editor-integration',
-    docLabel: 'Read the Editor & MCP guide',
+    docLabel: 'Editor & MCP guide',
   },
   {
     id: 'mimir',
     label: 'Mimir Meetings',
-    headline: 'Native Mimir MCP integration inside USBuddy Chat for cloud-free meeting capture and summaries.',
-    hardware: '8 to 16 GB+ laptop',
+    headline: 'Local call recording, live transcripts, and private summaries in USBuddy Chat.',
+    hardware: '8-16 GB+ laptop',
     driveSize: '16 GB+ exFAT stick',
     required: [
-      'llama.cpp engine + usbuddy-runtime with built-in Mimir MCP client in USBuddy Chat',
-      'Long-context summarizer (Qwen 3.5 9B, Gemma 4 12B, or Qwen 3.5 4B)',
-      'Local Mimir (`mimir start --tail --serve` on 127.0.0.1:7331 or `mimir mcp` on PATH)',
+      'usbuddy-runtime (built-in Mimir MCP client)',
+      'Qwen 3.5 9B, Gemma 4 12B, or Qwen 3.5 4B',
+      'Local Mimir (127.0.0.1:7331/mcp or mimir mcp)',
     ],
     optional: [
-      'Start/stop recording, FTS5 search, live transcript tail, and 1-click Summarize right in USBuddy Chat',
-      'Save summaries back into Mimir sessions via `save_summary` over local MCP',
-      'On-drive encrypted vault to protect saved meeting notes across sessions',
+      'Record, search, tail live transcripts, and summarize in one click',
+      'Write summaries and action items back to Mimir via save_summary',
+      'On-drive encrypted vault for saved notes',
     ],
-    launchCmd: 'mimir start --tail --serve   # then open Mimir Meetings in USBuddy Chat',
+    launchCmd: 'mimir start --tail --serve',
     docPath: '/docs/mimir-meetings',
-    docLabel: 'Read the Mimir Meetings guide',
+    docLabel: 'Mimir guide',
   },
 ];
 
@@ -172,7 +172,6 @@ function onTabKeydown(event: KeyboardEvent, index: number) {
         <div class="recipe-box">
           <div class="recipe-head">
             <span class="usb-pill usb-pill-blue">Required</span>
-            <span>Core parts</span>
           </div>
           <ul>
             <li v-for="item in active.required" :key="item">{{ item }}</li>
@@ -181,7 +180,6 @@ function onTabKeydown(event: KeyboardEvent, index: number) {
         <div class="recipe-box">
           <div class="recipe-head">
             <span class="usb-pill usb-pill-muted">Optional</span>
-            <span>Add-ons you can toggle in Guided Mode</span>
           </div>
           <ul>
             <li v-for="item in active.optional" :key="item">{{ item }}</li>
