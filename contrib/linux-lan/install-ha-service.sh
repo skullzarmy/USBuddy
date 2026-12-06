@@ -196,6 +196,11 @@ AVAIL_RAM_GB="$(awk -v m="$AVAIL_RAM_MB" 'BEGIN { printf "%.1f", m/1024 }')"
 CPU_CORES="$(nproc 2>/dev/null || echo 1)"
 CPU_MODEL="$(awk -F: '/^model name/ { gsub(/^[[:space:]]+/, "", $2); print $2; exit }' /proc/cpuinfo 2>/dev/null || uname -m)"
 
+LDCONFIG_CACHE="$(ldconfig -p 2>/dev/null || /sbin/ldconfig -p 2>/dev/null || true)"
+has_shared_lib() {
+  printf '%s\n' "$LDCONFIG_CACHE" | grep -Fq "$1"
+}
+
 DETECTED_GPU_BACKEND="cpu"
 GPU_DESC="None detected (CPU inference)"
 VRAM_MB=0
@@ -205,12 +210,17 @@ if [ "$ARCHDIR" = "x64" ] && command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi
   VRAM_MB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | awk '{s+=$1} END {printf "%.0f", s+0}')"
   VRAM_GB="$(awk -v m="$VRAM_MB" 'BEGIN { printf "%.1f", m/1024 }')"
   GPU_DESC="${GPU_NAME} (${VRAM_GB} GiB VRAM — NVIDIA CUDA)"
-elif [ -e /dev/kfd ] && [ "$ARCHDIR" = "x64" ] && ldconfig -p 2>/dev/null | grep -q "libamdhip64"; then
+elif [ -e /dev/kfd ] && [ "$ARCHDIR" = "x64" ] && has_shared_lib "libamdhip64"; then
   DETECTED_GPU_BACKEND="rocm"
   GPU_DESC="AMD GPU (ROCm)"
-elif [ -d /dev/dri ] && ldconfig -p 2>/dev/null | grep -q "libvulkan.so.1"; then
+elif [ -d /dev/dri ] && has_shared_lib "libvulkan.so.1"; then
   DETECTED_GPU_BACKEND="vulkan"
-  GPU_DESC="GPU via Vulkan (/dev/dri + libvulkan1)"
+  VK_NAME="$(vulkaninfo --summary 2>/dev/null | awk -F= '/deviceName/ && !/llvmpipe/ { gsub(/^[[:space:]]+/, "", $2); print $2; exit }' || true)"
+  if [ -n "$VK_NAME" ]; then
+    GPU_DESC="${VK_NAME} (Vulkan)"
+  else
+    GPU_DESC="GPU via Vulkan (/dev/dri + libvulkan1)"
+  fi
 fi
 
 # Effective model memory budget for fit hints (VRAM if NVIDIA GPU, else 75% of available RAM).
@@ -270,10 +280,68 @@ trap 'rm -rf "$TMP_DIR"' EXIT
 CATALOG_FILE="${TMP_DIR}/official.catalog.json"
 curl -fsSL "${BASE_DL}/official.catalog.json" -o "$CATALOG_FILE"
 
+# Helper to install a GPU-matched llama.cpp server + sibling shared libraries
+# atomically into a target bin dir (unlinking previous files first so running
+# binaries never hit ETXTBSY).
+install_llama_archive() {
+  local dest_bin_dir="$1"
+  local asset="$2"
+  local url="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/${asset}"
+  local out="${TMP_DIR}/${asset}"
+  local unpack="${TMP_DIR}/llama-${asset%.tar.gz}"
+  echo "==> Downloading llama.cpp ${LLAMA_TAG} (${asset})..."
+  curl -fsSL "$url" -o "$out"
+  mkdir -p "$unpack"
+  tar -xzf "$out" -C "$unpack"
+  find "$unpack" -type f \( -name 'llama-server' -o -name '*.so*' \) -exec sh -c '
+    dest_dir="$1"; shift
+    for src in "$@"; do
+      base="$(basename "$src")"
+      rm -f "${dest_dir}/${base}"
+      cp -P "$src" "${dest_dir}/${base}"
+    done
+  ' _ "$dest_bin_dir" {} +
+  find "$unpack" -type l -name '*.so*' -exec sh -c '
+    dest_dir="$1"; shift
+    for src in "$@"; do
+      base="$(basename "$src")"
+      rm -f "${dest_dir}/${base}"
+      cp -P "$src" "${dest_dir}/${base}"
+    done
+  ' _ "$dest_bin_dir" {} +
+  chmod +x "${dest_bin_dir}/llama-server" 2>/dev/null || true
+}
+
+install_llama_backend() {
+  local dest_bin_dir="$1"
+  local backend="$2"
+  mkdir -p "$dest_bin_dir"
+  # Remove stale backend-specific ggml libs when switching backends (e.g. cpu -> vulkan).
+  rm -f "${dest_bin_dir}"/libggml-*.so* "${dest_bin_dir}"/libcudart*.so* "${dest_bin_dir}"/libcublas*.so* 2>/dev/null || true
+  case "${backend}:${ARCHDIR}" in
+    cuda:x64)
+      install_llama_archive "$dest_bin_dir" "llama-${LLAMA_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz"
+      install_llama_archive "$dest_bin_dir" "cudart-llama-${LLAMA_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz"
+      ;;
+    rocm:x64)
+      install_llama_archive "$dest_bin_dir" "llama-${LLAMA_TAG}-bin-ubuntu-rocm-10.0-x64.tar.gz"
+      ;;
+    vulkan:x64)
+      install_llama_archive "$dest_bin_dir" "llama-${LLAMA_TAG}-bin-ubuntu-vulkan-x64.tar.gz"
+      ;;
+    vulkan:arm64)
+      install_llama_archive "$dest_bin_dir" "llama-${LLAMA_TAG}-bin-ubuntu-vulkan-arm64.tar.gz"
+      ;;
+    *)
+      install_llama_archive "$dest_bin_dir" "llama-${LLAMA_TAG}-bin-ubuntu-${ARCHDIR}.tar.gz"
+      ;;
+  esac
+}
+
 # ---------------------------------------------------------------------------
 # Fast in-place runtime update mode (`--update`) — keeps existing models,
-# llama-server, voice engines, and systemd unit untouched; atomically stages
-# versions/$VER with rollback preserved in current.json and restarts service.
+# voice engines, and systemd unit untouched; atomically stages versions/$VER
+# (and swaps llama-server if `--gpu <backend>` was explicitly passed).
 # ---------------------------------------------------------------------------
 if [ "$UPDATE_ONLY" = "true" ]; then
   if [ ! -f "${INSTALL_DIR}/current.json" ]; then
@@ -325,6 +393,13 @@ if [ "$UPDATE_ONLY" = "true" ]; then
     mv -f "${INSTALL_DIR}/current.json.tmp" "${INSTALL_DIR}/current.json"
   fi
   cp "$CATALOG_FILE" "${INSTALL_DIR}/catalog.json"
+
+  # If the caller also passed an explicit `--gpu <backend>`, swap llama-server
+  # cleanly in the active version dir without touching models or voice prefs.
+  if [ "$GPU_BACKEND" != "auto" ]; then
+    echo "==> Switching llama-server backend to '${GPU_BACKEND}'..."
+    install_llama_backend "${INSTALL_DIR}/versions/${VER}/bin/linux-${ARCHDIR}" "$GPU_BACKEND"
+  fi
 
   if systemctl list-unit-files usbuddy-ha.service >/dev/null 2>&1; then
     echo "==> Restarting usbuddy-ha.service..."
@@ -709,12 +784,16 @@ if [ ! -f "${INSTALL_DIR}/current.json" ]; then
   "$CLI" drive init "$INSTALL_DIR" "$VER" --catalog "$CATALOG_FILE" --profile home-assistant
 fi
 
-# Stage runtime + CLI into versions/$VER/bin/linux-$ARCHDIR/
+# Stage runtime + CLI into versions/$VER/bin/linux-$ARCHDIR/ atomically so
+# overwriting a currently running binary never hits ETXTBSY ("Text file busy").
 BIN_DIR="${INSTALL_DIR}/versions/${VER}/bin/linux-${ARCHDIR}"
 mkdir -p "$BIN_DIR"
-cp "$RUNTIME" "${BIN_DIR}/usbuddy-runtime"
-cp "$CLI" "${BIN_DIR}/usbuddy-installer-cli"
-chmod +x "${BIN_DIR}/usbuddy-runtime" "${BIN_DIR}/usbuddy-installer-cli"
+cp "$RUNTIME" "${BIN_DIR}/usbuddy-runtime.tmp"
+chmod +x "${BIN_DIR}/usbuddy-runtime.tmp"
+mv -f "${BIN_DIR}/usbuddy-runtime.tmp" "${BIN_DIR}/usbuddy-runtime"
+cp "$CLI" "${BIN_DIR}/usbuddy-installer-cli.tmp"
+chmod +x "${BIN_DIR}/usbuddy-installer-cli.tmp"
+mv -f "${BIN_DIR}/usbuddy-installer-cli.tmp" "${BIN_DIR}/usbuddy-installer-cli"
 jq -n --arg ver "$VER" '{schema: 1, version: $ver}' > "${INSTALL_DIR}/versions/${VER}/version.json"
 
 PREV_VER="$(jq -r '.active // empty' "${INSTALL_DIR}/current.json" 2>/dev/null || true)"
@@ -726,38 +805,7 @@ if [ "$PREV_VER" != "$VER" ]; then
 fi
 
 # Install GPU-matched llama.cpp server + sibling shared libraries
-install_llama_archive() {
-  local asset="$1"
-  local url="https://github.com/ggml-org/llama.cpp/releases/download/${LLAMA_TAG}/${asset}"
-  local out="${TMP_DIR}/${asset}"
-  local unpack="${TMP_DIR}/llama-${asset%.tar.gz}"
-  echo "==> Downloading llama.cpp ${LLAMA_TAG} (${asset})..."
-  curl -fsSL "$url" -o "$out"
-  mkdir -p "$unpack"
-  tar -xzf "$out" -C "$unpack"
-  find "$unpack" -type f \( -name 'llama-server' -o -name '*.so*' \) -exec cp -P {} "$BIN_DIR/" \;
-  find "$unpack" -type l -name '*.so*' -exec cp -P {} "$BIN_DIR/" \;
-  chmod +x "${BIN_DIR}/llama-server" 2>/dev/null || true
-}
-
-case "${GPU_BACKEND}:${ARCHDIR}" in
-  cuda:x64)
-    install_llama_archive "llama-${LLAMA_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz"
-    install_llama_archive "cudart-llama-${LLAMA_TAG}-bin-ubuntu-cuda-12.8-x64.tar.gz"
-    ;;
-  rocm:x64)
-    install_llama_archive "llama-${LLAMA_TAG}-bin-ubuntu-rocm-10.0-x64.tar.gz"
-    ;;
-  vulkan:x64)
-    install_llama_archive "llama-${LLAMA_TAG}-bin-ubuntu-vulkan-x64.tar.gz"
-    ;;
-  vulkan:arm64)
-    install_llama_archive "llama-${LLAMA_TAG}-bin-ubuntu-vulkan-arm64.tar.gz"
-    ;;
-  *)
-    install_llama_archive "llama-${LLAMA_TAG}-bin-ubuntu-${ARCHDIR}.tar.gz"
-    ;;
-esac
+install_llama_backend "$BIN_DIR" "$GPU_BACKEND"
 
 if [ ! -x "${BIN_DIR}/llama-server" ]; then
   echo "llama-server failed to install into ${BIN_DIR}." >&2
@@ -839,10 +887,10 @@ VOICE_PREF_ARGS+=(--needle-fast-path "$INSTALL_NEEDLE3")
 # Ensure Linux shared libs required by usbuddy-runtime are installed
 if [ "$(id -u)" -eq 0 ] && command -v apt-get >/dev/null 2>&1; then
   MISSING_PKGS=()
-  ldconfig -p 2>/dev/null | grep -q "libgtk-3.so.0" || MISSING_PKGS+=(libgtk-3-0)
-  ldconfig -p 2>/dev/null | grep -q "libxdo.so.3" || MISSING_PKGS+=(libxdo3)
-  ldconfig -p 2>/dev/null | grep -q "libayatana-appindicator3.so.1" || MISSING_PKGS+=(libayatana-appindicator3-1)
-  if [ "$GPU_BACKEND" = "vulkan" ] && ! ldconfig -p 2>/dev/null | grep -q "libvulkan.so.1"; then
+  has_shared_lib "libgtk-3.so.0" || MISSING_PKGS+=(libgtk-3-0)
+  has_shared_lib "libxdo.so.3" || MISSING_PKGS+=(libxdo3)
+  has_shared_lib "libayatana-appindicator3.so.1" || MISSING_PKGS+=(libayatana-appindicator3-1)
+  if [ "$GPU_BACKEND" = "vulkan" ] && ! has_shared_lib "libvulkan.so.1"; then
     MISSING_PKGS+=(libvulkan1)
   fi
   if [ ${#MISSING_PKGS[@]} -gt 0 ]; then
