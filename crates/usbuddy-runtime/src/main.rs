@@ -386,20 +386,19 @@ fn print_homeassistant_banner(
         bind.to_string()
     };
     eprintln!("----------------------------------------------------------------");
-    eprintln!("USBuddy Home Assistant mode active (Ollama + Wyoming Voice)");
-    eprintln!("  Listen:   http://{bind}:{port}");
-    eprintln!(
-        "  Models:   {}",
-        if models.is_empty() {
-            "(none found in models/)".into()
-        } else {
-            models.join(", ")
-        }
-    );
-    eprintln!("  HA LLM:   Settings -> Devices & Services -> Add Integration -> Ollama");
-    eprintln!(
-        "            URL: http://localhost:{port}  (or http://127.0.0.1:{port}, or http://{display_host}:{port})"
-    );
+    if models.is_empty() {
+        eprintln!("USBuddy Home Assistant Voice-Only mode active (Wyoming STT/TTS)");
+        eprintln!("  Listen:   http://{bind}:{port}");
+        eprintln!("  Models:   (none — Voice-Only STT/TTS mode; pair with HA built-in Assist)");
+    } else {
+        eprintln!("USBuddy Home Assistant mode active (Ollama + Wyoming Voice)");
+        eprintln!("  Listen:   http://{bind}:{port}");
+        eprintln!("  Models:   {}", models.join(", "));
+        eprintln!("  HA LLM:   Settings -> Devices & Services -> Add Integration -> Ollama");
+        eprintln!(
+            "            URL: http://localhost:{port}  (or http://127.0.0.1:{port}, or http://{display_host}:{port})"
+        );
+    }
     if let Some(stt) = voice.active_stt_model.as_deref() {
         eprintln!(
             "  HA STT:   Add Integration -> Wyoming Protocol -> localhost:{stt_port} ({stt})"
@@ -724,7 +723,11 @@ async fn serve_http(
 
     // Optional `--preload <model|auto>` warms up llama-server in the background
     // so the first Home Assistant Assist voice command responds immediately.
-    if let Some(target_model) = preload {
+    // Skip silently in Voice-Only mode when no `.gguf` models are installed.
+    if let Some(target_model) = preload
+        && !target_model.eq_ignore_ascii_case("none")
+        && (!target_model.eq_ignore_ascii_case("auto") || !bridge_model_ids(&state).is_empty())
+    {
         let preload_state = state.clone();
         tokio::spawn(async move {
             let prefs = chats::RuntimePrefs::load(&preload_state.layout.runtime_prefs_path());

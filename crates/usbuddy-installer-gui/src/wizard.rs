@@ -183,7 +183,7 @@ impl WizardRecipe {
                 compact_backup_id: compact,
                 include_systemone: true,
                 systemone_id: "laya-q8_0".into(),
-                include_needle: true,
+                include_needle: false,
                 include_stt: true,
                 stt_id: "whistle-multilingual".into(),
                 include_tts: true,
@@ -238,7 +238,7 @@ impl WizardRecipe {
                 compact_backup_id: compact,
                 include_systemone: true,
                 systemone_id: "laya-q8_0".into(),
-                include_needle: true,
+                include_needle: false,
                 include_stt: true,
                 stt_id: "whistle-multilingual".into(),
                 include_tts: true,
@@ -689,13 +689,13 @@ impl App {
                     (RamPreviewTarget::ThisHost, "This Computer", host_summary),
                     (
                         RamPreviewTarget::LinuxGpu16Gb,
-                        "Linux / GPU LAN Host (16 GB+)",
-                        "Recommended for HA Assist · fast 7B–9B tool calling + voice.".into(),
+                        "GPU / Apple Silicon LAN Host (16 GB+)",
+                        "Recommended for HA Assist LLM + voice · discrete GPU (8+ GB VRAM) or Apple Silicon.".into(),
                     ),
                     (
                         RamPreviewTarget::Pi5_8Gb,
-                        "Raspberry Pi 5 (8 GB)",
-                        "Lightweight / experimental · ~6.7 GiB free · 2B–4B + voice.".into(),
+                        "HAOS / Pi / CPU-Only (Voice-Only)",
+                        "Wyoming STT + TTS with HA's 50 ms built-in Assist · CPU LLMs are slow (optional).".into(),
                     ),
                 ];
 

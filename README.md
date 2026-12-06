@@ -31,7 +31,9 @@ Carry private chat, vision, in-RAM document drop, offline Kiwix `.zim` knowledge
 Read the guide: [docs/CHAT-ON-THE-GO.md](docs/CHAT-ON-THE-GO.md)
 
 ### Home Assistant Voice & AI Backend *(Experimental)*
-Run USBuddy as a local LAN AI service on an Ubuntu/Linux box (installed directly into a local folder like `/opt/usbuddy` with `systemd`, GPU recommended) or via the HAOS add-on on an x86-64 Mini PC or 8 GB+ Raspberry Pi 5. USBuddy exposes Home Assistant's native Ollama API (`:8765`), pure-Rust Wyoming STT (`:10300`) and TTS (`:10200`) servers with zero Python dependencies, Needle 3 fast-path tool calling, and System-1 decision models (`Laya` and `Liquid d1-omni 600M`) for automations.
+USBuddy supports two clear Home Assistant setups:
+- **Local Voice Host (STT + TTS only):** Run pure-Rust Wyoming STT (`:10300`, Whistle / Whisper / Moonshine) and TTS (`:10200`, Piper / Kokoro) with zero Python containers directly inside the HAOS add-on (even on a Raspberry Pi 4/5 or HA Green) or on an old CPU-only LAN server, paired with Home Assistant's built-in 50 ms Assist engine.
+- **Full Local LLM + Voice LAN Server (GPU or Apple Silicon):** Run Ollama-compatible Assist LLMs (`:8765`) plus Wyoming voice and System-1 automation decisions (`Laya`, `Liquid d1-omni 600M`) on a Linux box with a discrete GPU (NVIDIA CUDA / AMD ROCm, 8+ GB VRAM) or an Apple Silicon Mac on your LAN. CPU-only LLM inference is warned against (15-60s+ per turn on Assist) but never blocked if you want to try it anyway.
 
 [![Open your Home Assistant instance and show the add add-on repository dialog with a pre-filled URL.](https://my.home-assistant.io/badges/supervisor_add_addon_repository.svg)](https://my.home-assistant.io/redirect/supervisor_add_addon_repository/?repository_url=https%3A%2F%2Fgithub.com%2Fskullzarmy%2FUSBuddy)
 

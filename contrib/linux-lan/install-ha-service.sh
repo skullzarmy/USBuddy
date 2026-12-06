@@ -51,7 +51,7 @@ MODELS_ARG=""
 PRELOAD_MODEL=""
 STT_MODEL="whistle-multilingual"
 TTS_MODEL="piper-en-us-lessac-medium"
-INSTALL_NEEDLE3="true"
+INSTALL_NEEDLE3="false"
 SYSTEMONE_ARG="none"
 CTX_TOKENS="24576"
 KV_CACHE_TYPE="q8_0"
@@ -202,23 +202,51 @@ has_shared_lib() {
 }
 
 DETECTED_GPU_BACKEND="cpu"
-GPU_DESC="None detected (CPU inference)"
+HAS_DISCRETE_GPU="false"
+GPU_DESC="None detected (CPU-only — Voice-only STT/TTS recommended)"
 VRAM_MB=0
 if [ "$ARCHDIR" = "x64" ] && command -v nvidia-smi >/dev/null 2>&1 && nvidia-smi -L >/dev/null 2>&1; then
   DETECTED_GPU_BACKEND="cuda"
+  HAS_DISCRETE_GPU="true"
   GPU_NAME="$(nvidia-smi --query-gpu=name --format=csv,noheader 2>/dev/null | head -n1 || echo "NVIDIA GPU")"
   VRAM_MB="$(nvidia-smi --query-gpu=memory.total --format=csv,noheader,nounits 2>/dev/null | awk '{s+=$1} END {printf "%.0f", s+0}')"
   VRAM_GB="$(awk -v m="$VRAM_MB" 'BEGIN { printf "%.1f", m/1024 }')"
   GPU_DESC="${GPU_NAME} (${VRAM_GB} GiB VRAM — NVIDIA CUDA)"
 elif [ -e /dev/kfd ] && [ "$ARCHDIR" = "x64" ] && has_shared_lib "libamdhip64"; then
   DETECTED_GPU_BACKEND="rocm"
+  HAS_DISCRETE_GPU="true"
   GPU_DESC="AMD GPU (ROCm)"
 elif [ -d /dev/dri ] && has_shared_lib "libvulkan.so.1"; then
-  DETECTED_GPU_BACKEND="vulkan"
-  VK_NAME="$(vulkaninfo --summary 2>/dev/null | awk -F= '/deviceName/ && !/llvmpipe/ { gsub(/^[[:space:]]+/, "", $2); print $2; exit }' || true)"
-  if [ -n "$VK_NAME" ]; then
-    GPU_DESC="${VK_NAME} (Vulkan)"
+  VK_SUMMARY="$(vulkaninfo --summary 2>/dev/null || true)"
+  VK_DISCRETE_NAME="$(printf '%s\n' "$VK_SUMMARY" | awk '
+    /deviceType.*DISCRETE_GPU/ { disc=1 }
+    /deviceName/ {
+      sub(/^[^=]*=[[:space:]]*/, "", $0)
+      if (disc) { print $0; exit }
+      last=$0
+    }
+    /^GPU[0-9]+:/ { disc=0 }
+  ' || true)"
+  VK_IGPU_NAME="$(printf '%s\n' "$VK_SUMMARY" | awk '
+    /deviceType.*INTEGRATED_GPU/ { igpu=1 }
+    /deviceName/ {
+      sub(/^[^=]*=[[:space:]]*/, "", $0)
+      if (igpu) { print $0; exit }
+    }
+    /^GPU[0-9]+:/ { igpu=0 }
+  ' || true)"
+  if [ -n "$VK_DISCRETE_NAME" ]; then
+    DETECTED_GPU_BACKEND="vulkan"
+    HAS_DISCRETE_GPU="true"
+    GPU_DESC="${VK_DISCRETE_NAME} (Discrete Vulkan GPU)"
+  elif [ -n "$VK_IGPU_NAME" ]; then
+    # Integrated GPUs (especially older Intel i915/hasvk) often trip GPU hangcheck
+    # resets on long LLM prefills; default safely to CPU + Voice-only unless user opts in.
+    DETECTED_GPU_BACKEND="cpu"
+    HAS_DISCRETE_GPU="false"
+    GPU_DESC="${VK_IGPU_NAME} (integrated GPU — defaulting to CPU; discrete GPU recommended for LLMs)"
   else
+    DETECTED_GPU_BACKEND="vulkan"
     GPU_DESC="GPU via Vulkan (/dev/dri + libvulkan1)"
   fi
 fi
@@ -539,18 +567,32 @@ if [ "$MODELS_EXPLICIT" = "true" ]; then
     IFS=',' read -r -a SELECTED_MODELS <<< "$MODELS_ARG"
   fi
 elif [ "$NON_INTERACTIVE" = "true" ]; then
-  SELECTED_MODELS=("$(suggested_model_for_host)")
+  if [ "$GPU_BACKEND" != "cpu" ]; then
+    SELECTED_MODELS=("$(suggested_model_for_host)")
+  else
+    # CPU-only non-interactive default: Voice-only (STT + TTS). Pass --models <id> to opt into CPU LLM.
+    SELECTED_MODELS=()
+  fi
 else
   echo ""
   echo "${C_BOLD}Step 2/4 — Choose LLM(s) for Home Assistant Assist${C_RESET}"
-  echo "${C_DIM}  Models below support Home Assistant tool calling (detected budget: $((FIT_BUDGET_MB / 1024)) GiB ${FIT_KIND}).${C_RESET}"
-  echo "${C_DIM}  Pick one or more numbers (comma-separated, e.g. 5 or 5,7), 'a' for all catalog models, or 's' to skip.${C_RESET}"
+  if [ "$GPU_BACKEND" = "cpu" ]; then
+    echo "${C_YELLOW}  WARNING: No discrete GPU selected (CPU-only mode).${C_RESET}"
+    echo "${C_YELLOW}  Home Assistant Assist tool-calling on CPU typically takes 15-60s+ per turn${C_RESET}"
+    echo "${C_YELLOW}  (HA's built-in intent engine handles normal commands in ~50 ms with no LLM).${C_RESET}"
+    echo "${C_DIM}  Recommended on CPU-only boxes: press 's' for Voice-Only mode (Wyoming STT + TTS),${C_RESET}"
+    echo "${C_DIM}  and run local LLMs on an NVIDIA/AMD GPU box (8+ GB VRAM) or Apple Silicon Mac.${C_RESET}"
+    echo "${C_DIM}  It's FOSS — if you still want to test CPU inference, pick any model number below.${C_RESET}"
+  else
+    echo "${C_DIM}  Models below support Home Assistant tool calling (detected budget: $((FIT_BUDGET_MB / 1024)) GiB ${FIT_KIND}).${C_RESET}"
+    echo "${C_DIM}  Pick one or more numbers (comma-separated, e.g. 8 or 8,11), 'a' for all catalog models, or 's' for Voice-Only.${C_RESET}"
+  fi
   echo ""
   SHOW_ALL="false"
   SUGGESTED_ID="$(suggested_model_for_host)"
   while true; do
     show_model_menu "$SHOW_ALL"
-    # Find menu index of suggested model for a helpful default.
+    # Find menu index of suggested model for a helpful default on GPU hosts.
     DEFAULT_IDX=""
     for i in "${!MENU_IDS[@]}"; do
       if [ "${MENU_IDS[$i]}" = "$SUGGESTED_ID" ]; then
@@ -562,8 +604,12 @@ else
     if [ "$SHOW_ALL" = "false" ]; then
       echo "   a) Show ALL catalog models (including coding & abliterated)"
     fi
-    echo "   s) Skip LLM download (use models already in folder / from stick / drop-in .gguf)"
-    pick="$(ask "  Select model(s) [suggested: ${DEFAULT_IDX} = ${SUGGESTED_ID}]" "$DEFAULT_IDX")"
+    echo "   s) Voice-Only mode / Skip LLM download (Wyoming STT + TTS only, or keep existing .gguf)"
+    if [ "$GPU_BACKEND" = "cpu" ]; then
+      pick="$(ask "  Select model(s) [recommended on CPU: s = Voice-Only STT/TTS]" "s")"
+    else
+      pick="$(ask "  Select model(s) [suggested: ${DEFAULT_IDX} = ${SUGGESTED_ID}]" "$DEFAULT_IDX")"
+    fi
     case "$pick" in
       a|A)
         SHOW_ALL="true"
@@ -617,8 +663,10 @@ fi
 if [ -z "$PRELOAD_MODEL" ]; then
   if [ ${#SELECTED_MODELS[@]} -ge 1 ]; then
     PRELOAD_MODEL="${SELECTED_MODELS[0]}"
-  else
+  elif [ -d "${INSTALL_DIR}/models" ] && [ -n "$(find "${INSTALL_DIR}/models" -maxdepth 1 -name '*.gguf' ! -name 'mmproj*' -print -quit 2>/dev/null || true)" ]; then
     PRELOAD_MODEL="auto"
+  else
+    PRELOAD_MODEL="none"
   fi
 fi
 
@@ -670,7 +718,7 @@ if [ "$NON_INTERACTIVE" != "true" ] && [ "$VOICE_EXPLICIT" != "true" ]; then
   esac
 
   echo ""
-  if ask_yn "  Install Needle 3 fast-path tool router (35 MB, intercepts simple HA commands in ~30 ms)?" "y"; then
+  if ask_yn "  Install experimental Needle 3 tool router (35 MB, opt-in — off by default; HA's local matcher is faster)?" "n"; then
     INSTALL_NEEDLE3="true"
   else
     INSTALL_NEEDLE3="false"
@@ -954,27 +1002,48 @@ EOF
   fi
 fi
 
+HAS_LOCAL_LLM="false"
+if [ ${#SELECTED_MODELS[@]} -ge 1 ] || ( [ -d "${INSTALL_DIR}/models" ] && [ -n "$(find "${INSTALL_DIR}/models" -maxdepth 1 -name '*.gguf' ! -name 'mmproj*' -print -quit 2>/dev/null || true)" ] ); then
+  HAS_LOCAL_LLM="true"
+fi
+
 echo ""
 echo "${C_BOLD}${C_GREEN}================================================================${C_RESET}"
-echo "${C_BOLD}USBuddy Home Assistant LAN Service Ready (v${VER}, GPU=${GPU_BACKEND})${C_RESET}"
+if [ "$HAS_LOCAL_LLM" = "true" ]; then
+  echo "${C_BOLD}USBuddy Home Assistant LAN Service Ready (v${VER}, GPU=${GPU_BACKEND})${C_RESET}"
+else
+  echo "${C_BOLD}USBuddy Home Assistant Voice Host Ready (v${VER}, Voice-Only STT/TTS)${C_RESET}"
+fi
 echo "  Install folder: ${INSTALL_DIR}"
 echo "  Live logs:      journalctl -u usbuddy-ha -f"
 echo ""
 echo "Connect from Home Assistant:"
-echo "  1. Ollama:  Settings -> Devices & Services -> Add Integration -> Ollama"
-echo "              URL: http://${LAN_IP}:${HTTP_PORT}"
-echo "              Open Ollama -> Add Conversation agent -> pick your model"
-echo "              Enable 'Control Home Assistant' (Assist)"
+STEP_NUM=1
+if [ "$HAS_LOCAL_LLM" = "true" ]; then
+  echo "  ${STEP_NUM}. Ollama:  Settings -> Devices & Services -> Add Integration -> Ollama"
+  echo "              URL: http://${LAN_IP}:${HTTP_PORT}"
+  echo "              Open Ollama -> Add Conversation agent -> pick your model"
+  echo "              Enable 'Control Home Assistant' (Assist)"
+  echo "              Keep 'Prefer handling commands locally' ON in Voice Assistants (~50 ms standard commands)"
+  STEP_NUM=$((STEP_NUM + 1))
+fi
 if [ "$STT_MODEL" != "none" ]; then
-  echo "  2. STT:     Add Integration -> Wyoming Protocol -> ${LAN_IP} port 10300 (${STT_MODEL})"
+  echo "  ${STEP_NUM}. STT:     Add Integration -> Wyoming Protocol -> ${LAN_IP} port 10300 (${STT_MODEL})"
+  STEP_NUM=$((STEP_NUM + 1))
 fi
 if [ "$TTS_MODEL" != "none" ]; then
-  echo "  3. TTS:     Add Integration -> Wyoming Protocol -> ${LAN_IP} port 10200 (${TTS_MODEL})"
+  echo "  ${STEP_NUM}. TTS:     Add Integration -> Wyoming Protocol -> ${LAN_IP} port 10200 (${TTS_MODEL})"
 fi
-echo ""
-echo "Recommended Assist system prompt (paste into your Ollama Conversation agent):"
-echo "  You are a fast, local Home Assistant voice assistant."
-echo "  When asked to control a device, scene, timer, or check home state, call the provided Home Assistant tools immediately instead of saying you did it."
-echo "  Only reference devices, areas, and states listed in the context. Never invent entities or guess results."
-echo "  Reply in 1-2 short plain-text sentences meant to be spoken aloud. No markdown, asterisks, bullet lists, or emojis, and never narrate tool calls."
+if [ "$HAS_LOCAL_LLM" = "true" ]; then
+  echo ""
+  echo "Recommended Assist system prompt (paste into your Ollama Conversation agent):"
+  echo "  You are a fast, local Home Assistant voice assistant."
+  echo "  When asked to control a device, scene, timer, or check home state, call the provided Home Assistant tools immediately instead of saying you did it."
+  echo "  Only reference devices, areas, and states listed in the context. Never invent entities or guess results."
+  echo "  Reply in 1-2 short plain-text sentences meant to be spoken aloud. No markdown, asterisks, bullet lists, or emojis, and never narrate tool calls."
+else
+  echo ""
+  echo "Voice-Only tip: Keep 'Home Assistant' as your Conversation agent in Settings -> Voice Assistants"
+  echo "for ~50 ms local intent handling paired with USBuddy's local Wyoming STT/TTS."
+fi
 echo "${C_BOLD}${C_GREEN}================================================================${C_RESET}"
